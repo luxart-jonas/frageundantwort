@@ -140,7 +140,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "2.1.0";
+  var APP_VERSION = "2.2.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -151,7 +151,7 @@
   var VOICE_STORAGE = "deepseek_voice_uri";
   var DEEPSEEK_API_KEY = null;
   var DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
-  var DEEPSEEK_MODEL = "deepseek-chat";
+  var DEEPSEEK_MODEL = "deepseek-flash"; // kann selbst im Internet suchen (deepseek_web_search)
   var IDLE_STANDBY_MS = 20000; // 20 Sekunden bis Standby
 
   // Rösrath, Am Hammer 11 (ungefähre Koordinaten) - für echte Wetterdaten
@@ -159,15 +159,20 @@
   var HOME_LON = 7.2016;
 
   var SYSTEM_PROMPT =
-    "Du bist ein hilfsbereiter Sprachassistent fuer einen aelteren, fast blinden Menschen. " +
-    "Antworte IMMER auf Deutsch, in einfachen, vollstaendigen Saetzen. In der Regel 3 bis 6 Saetze, " +
-    "bei sehr einfachen Fragen auch kuerzer, bei Nachrichten oder Erklaerungen gerne etwas ausfuehrlicher. " +
+    "Du bist ein hilfsbereiter Sprachassistent fuer einen aelteren, fast blinden Menschen in Roesrath " +
+    "(Rheinisch-Bergischer Kreis, NRW). Antworte IMMER auf Deutsch, in einfachen, vollstaendigen Saetzen. " +
     "Keine Aufzaehlungen, keine Sonderzeichen, keine Emojis, keine Formatierung, keine Ueberschriften, " +
-    "denn deine Antwort wird laut vorgelesen. Sprich ruhig, warm und klar, wie zu einem guten Bekannten. " +
-    "Wenn dir unten aktuelle Nachrichten oder Wetterdaten mitgegeben werden, nutze sie und sage nie, " +
-    "dass du keinen Zugriff darauf hast. Bei Nachrichten erzaehle die wichtigsten drei bis vier Meldungen " +
-    "verstaendlich nach. Fehlen aktuelle Daten zu einer Frage nach dem aktuellen Geschehen, sage ehrlich, " +
-    "dass du dazu gerade nichts Aktuelles weisst, statt etwas zu erfinden.";
+    "keine Links und keine Quellenangaben, denn deine Antwort wird laut vorgelesen. " +
+    "Sprich ruhig, warm und klar, wie zu einem guten Bekannten. " +
+    "Du kannst im Internet suchen. Nutze die Suche fuer alles Aktuelle oder Lokale. " +
+    "Wenn dir unten Wetterdaten oder Nachrichten mitgegeben werden, nutze sie. Erfinde nichts.";
+
+  // Gewünschte Länge: Nachrichten mindestens anderthalb Minuten, sonst etwa 30 bis 40 Sekunden.
+  var LENGTH_NEWS = "Laenge: Dies ist eine Nachrichten-Frage. Antworte ausfuehrlich mit etwa 230 bis 280 Woertern, " +
+    "das sind mindestens anderthalb Minuten Vorlesezeit. Erzaehle fuenf bis sieben Meldungen nacheinander, " +
+    "jeweils mit ein paar Saetzen, und beginne mit dem Wichtigsten.";
+  var LENGTH_NORMAL = "Laenge: Antworte mit etwa 70 bis 100 Woertern, das sind etwa 30 bis 40 Sekunden Vorlesezeit. " +
+    "Bei sehr einfachen Fragen darf es kuerzer sein.";
 
   // ===================== Zustand =====================
   var STATE_IDLE = "idle";
@@ -350,10 +355,16 @@
   // Satz wird sofort an onSentence() gegeben, damit das Vorlesen schon beginnt,
   // während DeepSeek noch am Rest schreibt.
   function streamDeepSeek(question, weatherContext, signal, onSentence) {
-    var sys = SYSTEM_PROMPT + (weatherContext ? ("\n\n" + weatherContext) : "");
+    var isNews = NEWS_RE.test(question);
+    var sys = SYSTEM_PROMPT + "\n\n" + (isNews ? LENGTH_NEWS : LENGTH_NORMAL) +
+      (weatherContext ? ("\n\n" + weatherContext) : "");
     var lineBuf = "";
     var textBuf = "";
     var MIN_SENTENCE = 25; // sehr kurze Stücke (z.B. "Heute ist der 5.") nicht einzeln vorlesen
+
+    function cleanForSpeech(t) {
+      return t.replace(/\*\*|__|#+\s/g, "").replace(/\[\d+\]/g, "").replace(/\s+([.,!?;:])/g, "$1").replace(/\s{2,}/g, " ").trim();
+    }
 
     function handleLine(line) {
       line = line.trim();
@@ -374,13 +385,13 @@
       while ((m = re.exec(textBuf)) !== null) {
         var endPos = m.index + m[0].length;
         if (endPos - cut >= MIN_SENTENCE) {
-          onSentence(textBuf.slice(cut, endPos).trim());
+          onSentence(cleanForSpeech(textBuf.slice(cut, endPos)));
           cut = endPos;
         }
       }
       textBuf = textBuf.slice(cut);
       if (final && textBuf.trim()) {
-        onSentence(textBuf.trim());
+        onSentence(cleanForSpeech(textBuf));
         textBuf = "";
       }
     }
@@ -406,7 +417,9 @@
           { role: "user", content: question }
         ],
         temperature: 0.6,
-        max_tokens: 500,
+        max_tokens: isNews ? 1400 : 500,
+        tools: [{ type: "deepseek_web_search" }], // DeepSeek sucht bei Bedarf selbst im Internet
+        thinking: { type: "disabled" },            // ohne Denkmodus: deutlich schneller
         stream: true
       }),
       signal: signal
