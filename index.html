@@ -83,16 +83,31 @@
   }
   body.state-answering #diag { color: rgba(0,0,0,0.35); }
   body.state-standby #diag { color: #222222; }
+
+  #version {
+    position: fixed; bottom: 6px; right: 10px;
+    font-size: 11px; color: #cccccc; font-family: monospace;
+    pointer-events: none;
+  }
+  body.state-answering #version { color: rgba(0,0,0,0.3); }
+  body.state-standby #version { color: #1a1a1a; }
 </style>
 </head>
 <body class="state-idle">
   <div id="big">Frage</div>
   <div id="small">klicke hier</div>
   <div id="diag"></div>
+  <div id="version"></div>
 
 <script>
 (function () {
   "use strict";
+
+  // ===================== Version =====================
+  // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
+  // ob der Browser wirklich die neueste Version geladen hat.
+  var APP_VERSION = "1.5.0";
+  document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
   // Der API-Schlüssel steht NICHT im Code (sonst wäre er in der Git-Historie
