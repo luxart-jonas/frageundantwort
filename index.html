@@ -91,6 +91,39 @@
   }
   body.state-answering #version { color: rgba(0,0,0,0.3); }
   body.state-standby #version { color: #1a1a1a; }
+
+  /* Unsichtbare Ecke: 5x antippen öffnet die Einstellungen (Stimme, API-Key) */
+  #hiddenSettings {
+    position: fixed; left: 0; bottom: 0; width: 70px; height: 70px;
+    z-index: 9999;
+  }
+
+  #settingsOverlay {
+    position: fixed; inset: 0; background: #ffffff; z-index: 10000;
+    overflow-y: auto; display: flex; flex-direction: column; align-items: center;
+    padding: 6vh 6vw 10vh; gap: 10px;
+  }
+  #settingsOverlay .st-title { font-size: 26px; font-weight: 800; margin-bottom: 6px; }
+  #settingsOverlay .st-label { font-weight: 700; align-self: flex-start; margin-top: 10px; }
+  #settingsOverlay input[type="password"] {
+    font-size: 18px; padding: 10px; width: 100%; max-width: 440px;
+    border: 2px solid #000; border-radius: 8px; box-sizing: border-box;
+  }
+  #settingsOverlay .st-voices { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 440px; }
+  #settingsOverlay .st-voice-row {
+    display: flex; align-items: center; gap: 10px; border: 2px solid #ccc;
+    border-radius: 8px; padding: 10px; cursor: pointer;
+  }
+  #settingsOverlay .st-voice-row input[type="radio"] { width: 20px; height: 20px; }
+  #settingsOverlay .st-voice-name { flex: 1; font-size: 15px; }
+  #settingsOverlay .st-test-btn, #settingsOverlay .st-save-btn {
+    border: 2px solid #000; border-radius: 8px; background: #fff; padding: 8px 14px; font-size: 15px;
+  }
+  #settingsOverlay .st-save-btn {
+    margin-top: 20px; font-size: 20px; font-weight: 700; padding: 14px 32px;
+    border-radius: 10px; background: #000; color: #fff;
+  }
+  #settingsOverlay .st-hint { margin-top: 10px; font-size: 13px; color: #777; text-align: center; }
 </style>
 </head>
 <body class="state-idle">
@@ -98,6 +131,7 @@
   <div id="small">klicke hier</div>
   <div id="diag"></div>
   <div id="version"></div>
+  <div id="hiddenSettings" aria-hidden="true"></div>
 
 <script>
 (function () {
@@ -106,7 +140,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "1.5.0";
+  var APP_VERSION = "1.7.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -114,6 +148,7 @@
   // sichtbar). Er wird einmalig beim ersten Start abgefragt und danach nur
   // lokal im Browser gespeichert (localStorage) - pro Gerät einmal nötig.
   var API_KEY_STORAGE = "deepseek_api_key";
+  var VOICE_STORAGE = "deepseek_voice_uri";
   var DEEPSEEK_API_KEY = null;
   var DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
   var DEEPSEEK_MODEL = "deepseek-chat";
@@ -153,11 +188,22 @@
   var SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
 
   // ===================== Sprachausgabe =====================
+  // Zwei Engines: "polly" = echte Online-Neuralstimmen (deutlich natürlicher,
+  // kostenlos über einen offenen Proxy, kein Account nötig) und "webspeech" =
+  // die eingebauten Stimmen des Geräts als Fallback, falls online nichts geht.
+  var ONLINE_VOICES = [
+    { id: "Vicki", label: "Vicki – weiblich, Deutsch (empfohlen, neural)" },
+    { id: "Daniel", label: "Daniel – männlich, Deutsch (empfohlen, neural)" },
+    { id: "Marlene", label: "Marlene – weiblich, Deutsch (Standard)" },
+    { id: "Hans", label: "Hans – männlich, Deutsch (Standard)" }
+  ];
+  var DEFAULT_VOICE_SELECTION = { engine: "polly", id: "Vicki" };
+  var currentAudio = null;
+
   function loadVoices() {
     var voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
     var de = voices.filter(function (v) { return v.lang && v.lang.toLowerCase().indexOf("de") === 0; });
     if (de.length) {
-      // bevorzugt eine "natürlich" klingende, nicht-lokale Stimme, falls vorhanden
       germanVoice = de.find(function (v) { return !v.localService; }) || de[0];
     }
   }
@@ -166,22 +212,61 @@
     window.speechSynthesis.onvoiceschanged = loadVoices;
   }
 
-  function speak(text, onDone) {
+  function getStoredVoiceSelection() {
+    try {
+      var raw = localStorage.getItem(VOICE_STORAGE);
+      return raw ? JSON.parse(raw) : null;
+    } catch (e) { return null; }
+  }
+  function setStoredVoiceSelection(sel) {
+    try { localStorage.setItem(VOICE_STORAGE, JSON.stringify(sel)); } catch (e) {}
+  }
+
+  function pollyUrl(text, voiceId) {
+    return "https://api.streamelements.com/kappa/v2/speech?voice=" + encodeURIComponent(voiceId) +
+      "&text=" + encodeURIComponent(text);
+  }
+
+  function speakBrowser(text, voiceURI, onDone) {
     if (!window.speechSynthesis) { if (onDone) onDone(); return; }
     window.speechSynthesis.cancel();
     var utter = new SpeechSynthesisUtterance(text);
     utter.lang = "de-DE";
     utter.rate = 0.95;
     utter.pitch = 1.0;
-    if (germanVoice) utter.voice = germanVoice;
+    var voices = window.speechSynthesis.getVoices();
+    var chosen = voiceURI ? voices.find(function (v) { return v.voiceURI === voiceURI; }) : null;
+    if (!chosen) chosen = germanVoice;
+    if (chosen) utter.voice = chosen;
     var done = false;
     function finish() { if (!done) { done = true; if (onDone) onDone(); } }
     utter.onend = finish;
     utter.onerror = finish;
-    try {
-      window.speechSynthesis.speak(utter);
-    } catch (e) {
-      finish();
+    try { window.speechSynthesis.speak(utter); } catch (e) { finish(); }
+  }
+
+  function speakPolly(text, voiceId, onDone) {
+    var audio = new Audio(pollyUrl(text, voiceId));
+    currentAudio = audio;
+    var done = false;
+    function finish() { if (!done) { done = true; currentAudio = null; if (onDone) onDone(); } }
+    function fallback() {
+      if (done) return;
+      done = true; currentAudio = null;
+      // Online-Stimme nicht erreichbar -> auf Geräte-Stimme ausweichen, statt stumm zu bleiben
+      speakBrowser(text, null, onDone);
+    }
+    audio.addEventListener("ended", finish);
+    audio.addEventListener("error", fallback);
+    audio.play().catch(fallback);
+  }
+
+  function speak(text, onDone) {
+    var sel = getStoredVoiceSelection() || DEFAULT_VOICE_SELECTION;
+    if (sel.engine === "polly") {
+      speakPolly(text, sel.id, onDone);
+    } else {
+      speakBrowser(text, sel.id, onDone);
     }
   }
 
@@ -359,6 +444,7 @@
 
   function interruptAnswer() {
     if (window.speechSynthesis) window.speechSynthesis.cancel();
+    if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if (currentAbortController) { currentAbortController.abort(); currentAbortController = null; }
   }
 
@@ -470,6 +556,180 @@
     document.body.appendChild(wrap);
     setTimeout(function () { input.focus(); }, 50);
   }
+
+  // ===================== Verstecktes Einstellungsmenü =====================
+  // 5x in die untere linke Ecke tippen öffnet Stimmen-Auswahl + API-Key.
+  function openSettings() {
+    if (window.speechSynthesis) window.speechSynthesis.cancel();
+    if (currentAbortController) interruptAnswer();
+    clearIdleTimer();
+
+    var overlay = document.createElement("div");
+    overlay.id = "settingsOverlay";
+    overlay.addEventListener("click", function (e) { e.stopPropagation(); });
+
+    var title = document.createElement("div");
+    title.className = "st-title";
+    title.textContent = "Einstellungen";
+    overlay.appendChild(title);
+
+    var keyLabel = document.createElement("div");
+    keyLabel.className = "st-label";
+    keyLabel.textContent = "DeepSeek API-Schlüssel";
+    overlay.appendChild(keyLabel);
+
+    var keyInput = document.createElement("input");
+    keyInput.type = "password";
+    keyInput.autocomplete = "off";
+    keyInput.value = getStoredApiKey() || "";
+    overlay.appendChild(keyInput);
+
+    var voiceLabel = document.createElement("div");
+    voiceLabel.className = "st-label";
+    voiceLabel.textContent = "Stimme für Antworten";
+    overlay.appendChild(voiceLabel);
+
+    var onlineHint = document.createElement("div");
+    onlineHint.textContent = "Online-Stimmen (deutlich natürlicher, braucht Internet):";
+    onlineHint.style.cssText = "font-size:13px;color:#555;align-self:flex-start;margin-top:4px;";
+    overlay.appendChild(onlineHint);
+
+    var onlineList = document.createElement("div");
+    onlineList.className = "st-voices";
+    overlay.appendChild(onlineList);
+
+    var deviceHint = document.createElement("div");
+    deviceHint.textContent = "Stimmen dieses Geräts (Qualität schwankt, funktioniert auch offline):";
+    deviceHint.style.cssText = "font-size:13px;color:#555;align-self:flex-start;margin-top:14px;";
+    overlay.appendChild(deviceHint);
+
+    var deviceList = document.createElement("div");
+    deviceList.className = "st-voices";
+    overlay.appendChild(deviceList);
+
+    var storedSel = getStoredVoiceSelection() || DEFAULT_VOICE_SELECTION;
+    var allRows = [];
+
+    function isSelected(engine, id) {
+      return storedSel.engine === engine && storedSel.id === id;
+    }
+
+    function clearBorders() {
+      allRows.forEach(function (r) { r.style.borderColor = "#ccc"; });
+    }
+
+    function addRow(targetList, engine, id, label, onTest) {
+      var row = document.createElement("div");
+      row.className = "st-voice-row";
+      row.dataset.engine = engine;
+      row.dataset.vid = id;
+      if (isSelected(engine, id)) row.style.borderColor = "#000";
+
+      var radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "voice";
+      radio.checked = isSelected(engine, id);
+
+      var name = document.createElement("div");
+      name.className = "st-voice-name";
+      name.textContent = label;
+
+      var testBtn = document.createElement("button");
+      testBtn.className = "st-test-btn";
+      testBtn.type = "button";
+      testBtn.textContent = "Vorhören";
+      testBtn.addEventListener("click", function (e) {
+        e.stopPropagation();
+        onTest();
+      });
+
+      row.addEventListener("click", function (e) {
+        e.stopPropagation();
+        radio.checked = true;
+        clearBorders();
+        row.style.borderColor = "#000";
+      });
+
+      row.appendChild(radio);
+      row.appendChild(name);
+      row.appendChild(testBtn);
+      targetList.appendChild(row);
+      allRows.push(row);
+    }
+
+    ONLINE_VOICES.forEach(function (ov) {
+      addRow(onlineList, "polly", ov.id, ov.label, function () {
+        if (window.speechSynthesis) window.speechSynthesis.cancel();
+        if (currentAudio) { try { currentAudio.pause(); } catch (e) {} }
+        currentAudio = new Audio(pollyUrl("Hallo, so klinge ich, wenn ich antworte.", ov.id));
+        currentAudio.play().catch(function () {});
+      });
+    });
+
+    var allVoices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+    var deVoices = allVoices.filter(function (v) { return v.lang && v.lang.toLowerCase().indexOf("de") === 0; });
+
+    if (!deVoices.length) {
+      var none = document.createElement("div");
+      none.textContent = "Keine deutschen Gerätestimmen gefunden.";
+      none.style.cssText = "color:#666;font-size:14px;";
+      deviceList.appendChild(none);
+    }
+
+    deVoices.forEach(function (v) {
+      addRow(deviceList, "webspeech", v.voiceURI, v.name + (v.localService ? "" : " (online)"), function () {
+        window.speechSynthesis.cancel();
+        var u = new SpeechSynthesisUtterance("Hallo, so klinge ich, wenn ich antworte.");
+        u.voice = v;
+        u.lang = "de-DE";
+        u.rate = 0.95;
+        window.speechSynthesis.speak(u);
+      });
+    });
+
+    var saveBtn = document.createElement("button");
+    saveBtn.className = "st-save-btn";
+    saveBtn.type = "button";
+    saveBtn.textContent = "Speichern";
+    saveBtn.addEventListener("click", function (e) {
+      e.stopPropagation();
+      var k = keyInput.value.trim();
+      if (k) { try { localStorage.setItem(API_KEY_STORAGE, k); } catch (err) {} }
+      var checkedRow = overlay.querySelector(".st-voice-row input[type=radio]:checked");
+      if (checkedRow) {
+        var parentRow = checkedRow.closest(".st-voice-row");
+        setStoredVoiceSelection({ engine: parentRow.dataset.engine, id: parentRow.dataset.vid });
+      }
+      if (window.speechSynthesis) window.speechSynthesis.cancel();
+      if (currentAudio) { try { currentAudio.pause(); } catch (err) {} currentAudio = null; }
+      overlay.remove();
+      init();
+    });
+    overlay.appendChild(saveBtn);
+
+    var hint = document.createElement("div");
+    hint.className = "st-hint";
+    hint.textContent = "5x unten links antippen öffnet dieses Menü erneut.";
+    overlay.appendChild(hint);
+
+    document.body.appendChild(overlay);
+  }
+
+  (function setupHiddenSettingsTrigger() {
+    var tapCount = 0;
+    var tapTimer = null;
+    var zone = document.getElementById("hiddenSettings");
+    zone.addEventListener("click", function (e) {
+      e.stopPropagation();
+      tapCount++;
+      clearTimeout(tapTimer);
+      tapTimer = setTimeout(function () { tapCount = 0; }, 1500);
+      if (tapCount >= 5) {
+        tapCount = 0;
+        openSettings();
+      }
+    });
+  })();
 
   // ===================== Start =====================
   function init() {
