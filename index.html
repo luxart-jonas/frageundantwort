@@ -140,7 +140,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "1.8.0";
+  var APP_VERSION = "1.9.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -174,7 +174,6 @@
   var idleTimer = null;
   var currentRecognition = null;
   var currentAbortController = null;
-  var germanVoice = null;
 
   var bigEl = document.getElementById("big");
   var smallEl = document.getElementById("small");
@@ -188,196 +187,42 @@
   var SpeechRecognitionCtor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
 
   // ===================== Sprachausgabe =====================
-  // Zwei Engines: "polly" = echte Online-Neuralstimmen (deutlich natürlicher,
-  // kostenlos über einen offenen Proxy, kein Account nötig) und "webspeech" =
-  // die eingebauten Stimmen des Geräts als Fallback, falls online nichts geht.
-  var ONLINE_VOICES = [
-    { engine: "google", id: "de", label: "Google Deutsch – natürliche Stimme (empfohlen)" },
-    { engine: "polly", id: "Vicki", label: "Vicki – weiblich, Deutsch (Amazon, neural)" },
-    { engine: "polly", id: "Daniel", label: "Daniel – männlich, Deutsch (Amazon, neural)" },
-    { engine: "polly", id: "Marlene", label: "Marlene – weiblich, Deutsch (Amazon, Standard)" },
-    { engine: "polly", id: "Hans", label: "Hans – männlich, Deutsch (Amazon, Standard)" }
-  ];
-  var DEFAULT_VOICE_SELECTION = { engine: "google", id: "de" };
-  var currentAudio = null;
-  // Zählt bei jeder Unterbrechung hoch, damit eine noch laufende, asynchrone
-  // Sprachausgabe-Kette (mehrere Audio-Häppchen hintereinander) sofort erkennt,
-  // dass sie veraltet ist, und nicht weiterspricht.
-  var ttsGeneration = 0;
-
-  // Mobile Browser blockieren Audio.play(), wenn zu viel Zeit zwischen Antippen
-  // (= Nutzeraktion) und dem Abspielen vergeht (hier: Wartezeit auf DeepSeek-Antwort).
-  // Trick: ein- und dasselbe <audio>-Element direkt beim Antippen kurz "scharf
-  // schalten" (stummes WAV abspielen) - danach darf dasselbe Element auch ohne
-  // frische Nutzeraktion neu befüllt und abgespielt werden.
-  var SILENT_WAV = "data:audio/wav;base64,UklGRiUAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAACA";
-  var ttsAudioEl = new Audio();
-  var audioUnlocked = false;
-  function unlockAudioPlayback() {
-    try {
-      ttsAudioEl.src = SILENT_WAV;
-      var p = ttsAudioEl.play();
-      if (p && p.then) {
-        p.then(function () { audioUnlocked = true; }).catch(function () {});
-      } else {
-        audioUnlocked = true;
-      }
-    } catch (e) {}
-  }
-
-  function loadVoices() {
-    var voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
-    var de = voices.filter(function (v) { return v.lang && v.lang.toLowerCase().indexOf("de") === 0; });
-    if (de.length) {
-      germanVoice = de.find(function (v) { return !v.localService; }) || de[0];
-    }
-  }
-  if (window.speechSynthesis) {
-    loadVoices();
-    window.speechSynthesis.onvoiceschanged = loadVoices;
-  }
-
+  // Es wird die Sprachausgabe des Handys genutzt (z.B. VoxSherpa, wenn sie in den
+  // Android-Einstellungen als bevorzugtes Modul eingestellt ist). Ohne eigene Auswahl
+  // setzt die App KEINE bestimmte Stimme, dann spricht automatisch die Standard-Stimme
+  // des Handys. Im versteckten Menü kann man optional eine bestimmte Stimme festlegen.
+  // Alte Auswahl aus früheren Versionen (Google/Amazon) wird ignoriert.
   function getStoredVoiceSelection() {
     try {
       var raw = localStorage.getItem(VOICE_STORAGE);
-      return raw ? JSON.parse(raw) : null;
+      var sel = raw ? JSON.parse(raw) : null;
+      return (sel && sel.engine === "webspeech" && sel.id) ? sel : null;
     } catch (e) { return null; }
   }
   function setStoredVoiceSelection(sel) {
-    try { localStorage.setItem(VOICE_STORAGE, JSON.stringify(sel)); } catch (e) {}
+    try {
+      if (sel) localStorage.setItem(VOICE_STORAGE, JSON.stringify(sel));
+      else localStorage.removeItem(VOICE_STORAGE);
+    } catch (e) {}
   }
 
-  function pollyUrl(text, voiceId) {
-    return "https://api.streamelements.com/kappa/v2/speech?voice=" + encodeURIComponent(voiceId) +
-      "&text=" + encodeURIComponent(text);
-  }
-
-  function googleTtsUrl(text) {
-    return "https://translate.google.com/translate_tts?ie=UTF-8&tl=de&client=tw-ob&q=" + encodeURIComponent(text);
-  }
-
-  // Google TTS akzeptiert pro Anfrage nur recht kurze Texte -> in Sätze/Häppchen
-  // von max. ~170 Zeichen zerlegen, die dann nacheinander abgespielt werden.
-  function splitForTts(text, maxLen) {
-    maxLen = maxLen || 170;
-    var sentences = text.match(/[^.!?]+[.!?]*/g) || [text];
-    var chunks = [];
-    var current = "";
-    sentences.forEach(function (raw) {
-      var s = raw.trim();
-      if (!s) return;
-      if ((current + " " + s).trim().length > maxLen) {
-        if (current) chunks.push(current.trim());
-        if (s.length > maxLen) {
-          for (var i = 0; i < s.length; i += maxLen) chunks.push(s.slice(i, i + maxLen).trim());
-          current = "";
-        } else {
-          current = s;
-        }
-      } else {
-        current = (current + " " + s).trim();
-      }
-    });
-    if (current) chunks.push(current.trim());
-    return chunks.length ? chunks : [text];
-  }
-
-  function speakBrowser(text, voiceURI, onDone) {
+  function speak(text, onDone) {
     if (!window.speechSynthesis) { if (onDone) onDone(); return; }
     window.speechSynthesis.cancel();
     var utter = new SpeechSynthesisUtterance(text);
     utter.lang = "de-DE";
     utter.rate = 0.95;
     utter.pitch = 1.0;
-    var voices = window.speechSynthesis.getVoices();
-    var chosen = voiceURI ? voices.find(function (v) { return v.voiceURI === voiceURI; }) : null;
-    if (!chosen) chosen = germanVoice;
-    if (chosen) utter.voice = chosen;
+    var sel = getStoredVoiceSelection();
+    if (sel) {
+      var match = window.speechSynthesis.getVoices().find(function (v) { return v.voiceURI === sel.id; });
+      if (match) utter.voice = match;
+    }
     var done = false;
     function finish() { if (!done) { done = true; if (onDone) onDone(); } }
     utter.onend = finish;
     utter.onerror = finish;
     try { window.speechSynthesis.speak(utter); } catch (e) { finish(); }
-  }
-
-  // Spielt EINE Audio-URL über das wiederverwendete, entsperrte <audio>-Element ab.
-  // Ruft onOk() auf, wenn es zuende gespielt hat, onFail() bei jedem Fehler.
-  function playAudioUrl(url, myGen, onOk, onFail) {
-    if (myGen !== ttsGeneration) return;
-    var audio = ttsAudioEl;
-    currentAudio = audio;
-    var settled = false;
-    function cleanup() {
-      audio.removeEventListener("ended", onEnded);
-      audio.removeEventListener("error", onError);
-    }
-    function onEnded() {
-      if (settled) return; settled = true; cleanup();
-      if (myGen !== ttsGeneration) return;
-      onOk();
-    }
-    function onError() {
-      if (settled) return; settled = true; cleanup();
-      if (myGen !== ttsGeneration) return;
-      onFail();
-    }
-    audio.addEventListener("ended", onEnded);
-    audio.addEventListener("error", onError);
-    audio.src = url;
-    var p = audio.play();
-    if (p && p.catch) p.catch(onError);
-  }
-
-  function speakGoogleChunks(chunks, idx, myGen, onDone, onEngineFail) {
-    if (myGen !== ttsGeneration) return;
-    if (idx >= chunks.length) { onDone(); return; }
-    playAudioUrl(googleTtsUrl(chunks[idx]), myGen, function () {
-      speakGoogleChunks(chunks, idx + 1, myGen, onDone, onEngineFail);
-    }, function () {
-      if (idx === 0) {
-        onEngineFail(); // erster Happen scheitert schon -> ganze Engine gilt als kaputt
-      } else {
-        onDone(); // schon etwas vorgelesen -> lieber sauber aufhören als Stimme mitten im Satz wechseln
-      }
-    });
-  }
-
-  function speakPolly(text, voiceId, myGen, onDone, onEngineFail) {
-    playAudioUrl(pollyUrl(text, voiceId), myGen, onDone, onEngineFail);
-  }
-
-  // Reihenfolge: gewählte Stimme zuerst, dann automatisch die anderen Online-Engines,
-  // ganz am Ende immer die Geräte-Stimme - damit nie Stille entsteht, egal was gerade
-  // erreichbar ist.
-  function buildEngineChain(sel) {
-    var chain = [sel];
-    if (sel.engine !== "google") chain.push({ engine: "google", id: "de" });
-    if (sel.engine !== "polly") chain.push({ engine: "polly", id: "Vicki" });
-    chain.push({ engine: "webspeech", id: null });
-    return chain;
-  }
-
-  function attemptChain(text, chain, i, myGen, onDone) {
-    if (myGen !== ttsGeneration) return;
-    if (i >= chain.length) { onDone(); return; }
-    var step = chain[i];
-    function next() { attemptChain(text, chain, i + 1, myGen, onDone); }
-    if (step.engine === "google") {
-      speakGoogleChunks(splitForTts(text), 0, myGen, onDone, next);
-    } else if (step.engine === "polly") {
-      speakPolly(text, step.id, myGen, onDone, next);
-    } else {
-      speakBrowser(text, null, onDone); // letzte Stufe - kein weiterer Fallback mehr nötig
-    }
-  }
-
-  function speak(text, onDone) {
-    ttsGeneration++;
-    var myGen = ttsGeneration;
-    var sel = getStoredVoiceSelection() || DEFAULT_VOICE_SELECTION;
-    attemptChain(text, buildEngineChain(sel), 0, myGen, function () {
-      if (myGen === ttsGeneration && onDone) onDone();
-    });
   }
 
   // ===================== Wake Lock (Bildschirm an) =====================
@@ -560,16 +405,13 @@
   }
 
   function interruptAnswer() {
-    ttsGeneration++; // laufende Sprachausgabe-Kette als veraltet markieren
     if (window.speechSynthesis) window.speechSynthesis.cancel();
-    if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if (currentAbortController) { currentAbortController.abort(); currentAbortController = null; }
   }
 
   // ===================== Eingabe (ein Tap, egal wo) =====================
   function handleTap() {
     requestWakeLock();
-    unlockAudioPlayback();
     if (window.speechSynthesis && window.speechSynthesis.paused) window.speechSynthesis.resume();
 
     if (state === STATE_ANSWERING) {
@@ -708,25 +550,16 @@
     voiceLabel.textContent = "Stimme für Antworten";
     overlay.appendChild(voiceLabel);
 
-    var onlineHint = document.createElement("div");
-    onlineHint.textContent = "Online-Stimmen (deutlich natürlicher, braucht Internet):";
-    onlineHint.style.cssText = "font-size:13px;color:#555;align-self:flex-start;margin-top:4px;";
-    overlay.appendChild(onlineHint);
-
-    var onlineList = document.createElement("div");
-    onlineList.className = "st-voices";
-    overlay.appendChild(onlineList);
-
     var deviceHint = document.createElement("div");
-    deviceHint.textContent = "Stimmen dieses Geräts (Qualität schwankt, funktioniert auch offline):";
-    deviceHint.style.cssText = "font-size:13px;color:#555;align-self:flex-start;margin-top:14px;";
+    deviceHint.textContent = "Stimmen dieses Handys. Ohne Auswahl spricht die Standard-Stimme aus den Android-Einstellungen (empfohlen).";
+    deviceHint.style.cssText = "font-size:13px;color:#555;align-self:flex-start;margin-top:4px;";
     overlay.appendChild(deviceHint);
 
     var deviceList = document.createElement("div");
     deviceList.className = "st-voices";
     overlay.appendChild(deviceList);
 
-    var storedSel = getStoredVoiceSelection() || DEFAULT_VOICE_SELECTION;
+    var storedSel = getStoredVoiceSelection() || { engine: "webspeech", id: "" };
     var allRows = [];
 
     function isSelected(engine, id) {
@@ -776,15 +609,12 @@
       allRows.push(row);
     }
 
-    ONLINE_VOICES.forEach(function (ov) {
-      addRow(onlineList, ov.engine, ov.id, ov.label, function () {
-        if (window.speechSynthesis) window.speechSynthesis.cancel();
-        if (currentAudio) { try { currentAudio.pause(); } catch (e) {} }
-        var previewText = "Hallo, so klinge ich, wenn ich antworte.";
-        var url = ov.engine === "google" ? googleTtsUrl(previewText) : pollyUrl(previewText, ov.id);
-        currentAudio = new Audio(url);
-        currentAudio.play().catch(function () {});
-      });
+    addRow(deviceList, "webspeech", "", "Standard-Stimme des Handys (empfohlen)", function () {
+      window.speechSynthesis.cancel();
+      var u = new SpeechSynthesisUtterance("Hallo, so klinge ich, wenn ich antworte.");
+      u.lang = "de-DE";
+      u.rate = 0.95;
+      window.speechSynthesis.speak(u);
     });
 
     var allVoices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
@@ -819,10 +649,9 @@
       var checkedRow = overlay.querySelector(".st-voice-row input[type=radio]:checked");
       if (checkedRow) {
         var parentRow = checkedRow.closest(".st-voice-row");
-        setStoredVoiceSelection({ engine: parentRow.dataset.engine, id: parentRow.dataset.vid });
+        setStoredVoiceSelection(parentRow.dataset.vid ? { engine: "webspeech", id: parentRow.dataset.vid } : null);
       }
       if (window.speechSynthesis) window.speechSynthesis.cancel();
-      if (currentAudio) { try { currentAudio.pause(); } catch (err) {} currentAudio = null; }
       overlay.remove();
       init();
     });
