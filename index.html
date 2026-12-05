@@ -140,7 +140,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "1.7.0";
+  var APP_VERSION = "1.7.1";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -200,6 +200,26 @@
   var DEFAULT_VOICE_SELECTION = { engine: "polly", id: "Vicki" };
   var currentAudio = null;
 
+  // Mobile Browser blockieren Audio.play(), wenn zu viel Zeit zwischen Antippen
+  // (= Nutzeraktion) und dem Abspielen vergeht (hier: Wartezeit auf DeepSeek-Antwort).
+  // Trick: ein- und dasselbe <audio>-Element direkt beim Antippen kurz "scharf
+  // schalten" (stummes WAV abspielen) - danach darf dasselbe Element auch ohne
+  // frische Nutzeraktion neu befüllt und abgespielt werden.
+  var SILENT_WAV = "data:audio/wav;base64,UklGRiUAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQEAAACA";
+  var ttsAudioEl = new Audio();
+  var audioUnlocked = false;
+  function unlockAudioPlayback() {
+    try {
+      ttsAudioEl.src = SILENT_WAV;
+      var p = ttsAudioEl.play();
+      if (p && p.then) {
+        p.then(function () { audioUnlocked = true; }).catch(function () {});
+      } else {
+        audioUnlocked = true;
+      }
+    } catch (e) {}
+  }
+
   function loadVoices() {
     var voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
     var de = voices.filter(function (v) { return v.lang && v.lang.toLowerCase().indexOf("de") === 0; });
@@ -246,19 +266,30 @@
   }
 
   function speakPolly(text, voiceId, onDone) {
-    var audio = new Audio(pollyUrl(text, voiceId));
+    // Dasselbe, bereits per Nutzer-Tap entsperrte <audio>-Element wiederverwenden -
+    // ein frisch erzeugtes Audio() würde auf vielen Mobilgeräten ohne direkte,
+    // ganz frische Nutzeraktion stumm blockiert (siehe unlockAudioPlayback).
+    var audio = ttsAudioEl;
     currentAudio = audio;
     var done = false;
-    function finish() { if (!done) { done = true; currentAudio = null; if (onDone) onDone(); } }
+    function cleanup() {
+      audio.removeEventListener("ended", onEnded);
+      audio.removeEventListener("error", onError);
+    }
+    function finish() { if (!done) { done = true; cleanup(); currentAudio = null; if (onDone) onDone(); } }
     function fallback() {
       if (done) return;
-      done = true; currentAudio = null;
+      done = true; cleanup(); currentAudio = null;
       // Online-Stimme nicht erreichbar -> auf Geräte-Stimme ausweichen, statt stumm zu bleiben
       speakBrowser(text, null, onDone);
     }
-    audio.addEventListener("ended", finish);
-    audio.addEventListener("error", fallback);
-    audio.play().catch(fallback);
+    function onEnded() { finish(); }
+    function onError() { fallback(); }
+    audio.addEventListener("ended", onEnded);
+    audio.addEventListener("error", onError);
+    audio.src = pollyUrl(text, voiceId);
+    var p = audio.play();
+    if (p && p.catch) p.catch(fallback);
   }
 
   function speak(text, onDone) {
@@ -451,6 +482,7 @@
   // ===================== Eingabe (ein Tap, egal wo) =====================
   function handleTap() {
     requestWakeLock();
+    unlockAudioPlayback();
     if (window.speechSynthesis && window.speechSynthesis.paused) window.speechSynthesis.resume();
 
     if (state === STATE_ANSWERING) {
