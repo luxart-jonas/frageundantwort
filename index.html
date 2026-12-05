@@ -140,7 +140,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "1.9.0";
+  var APP_VERSION = "2.1.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -160,9 +160,14 @@
 
   var SYSTEM_PROMPT =
     "Du bist ein hilfsbereiter Sprachassistent fuer einen aelteren, fast blinden Menschen. " +
-    "Antworte IMMER auf Deutsch, in 1 bis 3 kurzen, einfachen, vollstaendigen Saetzen. " +
+    "Antworte IMMER auf Deutsch, in einfachen, vollstaendigen Saetzen. In der Regel 3 bis 6 Saetze, " +
+    "bei sehr einfachen Fragen auch kuerzer, bei Nachrichten oder Erklaerungen gerne etwas ausfuehrlicher. " +
     "Keine Aufzaehlungen, keine Sonderzeichen, keine Emojis, keine Formatierung, keine Ueberschriften, " +
-    "denn deine Antwort wird laut vorgelesen. Sprich ruhig, warm und klar, wie zu einem guten Bekannten.";
+    "denn deine Antwort wird laut vorgelesen. Sprich ruhig, warm und klar, wie zu einem guten Bekannten. " +
+    "Wenn dir unten aktuelle Nachrichten oder Wetterdaten mitgegeben werden, nutze sie und sage nie, " +
+    "dass du keinen Zugriff darauf hast. Bei Nachrichten erzaehle die wichtigsten drei bis vier Meldungen " +
+    "verstaendlich nach. Fehlen aktuelle Daten zu einer Frage nach dem aktuellen Geschehen, sage ehrlich, " +
+    "dass du dazu gerade nichts Aktuelles weisst, statt etwas zu erfinden.";
 
   // ===================== Zustand =====================
   var STATE_IDLE = "idle";
@@ -206,7 +211,7 @@
     } catch (e) {}
   }
 
-  function speak(text, onDone) {
+  function speak(text, onDone, onStart) {
     if (!window.speechSynthesis) { if (onDone) onDone(); return; }
     window.speechSynthesis.cancel();
     var utter = new SpeechSynthesisUtterance(text);
@@ -220,6 +225,7 @@
     }
     var done = false;
     function finish() { if (!done) { done = true; if (onDone) onDone(); } }
+    utter.onstart = function () { if (onStart) onStart(); };
     utter.onend = finish;
     utter.onerror = finish;
     try { window.speechSynthesis.speak(utter); } catch (e) { finish(); }
@@ -302,9 +308,91 @@
     }).catch(function () { return null; });
   }
 
+  // ===================== Nachrichten-Kontext (Tagesschau) =====================
+  // DeepSeek hat kein Internet. Bei Nachrichten-Fragen holt die App die aktuellen
+  // Meldungen der Tagesschau (bundesweit + NRW) und gibt sie DeepSeek mit.
+  var NEWS_RE = /nachricht|news|neuigkeit|neues|aktuell|passiert|politik|tagesschau|schlagzeile|welt|deutschland|regierung|nrw|köln|koeln/i;
+  var TAGESSCHAU_NRW_REGION = 10;
+
+  function fetchNewsContext(question) {
+    if (!NEWS_RE.test(question)) return Promise.resolve(null);
+    function load(url, max) {
+      return fetch(url).then(function (r) { return r.json(); }).then(function (j) {
+        return (j.news || []).filter(function (n) { return n.title; }).slice(0, max).map(function (n) {
+          return "- " + n.title + (n.firstSentence ? ": " + n.firstSentence : "");
+        });
+      }).catch(function () { return []; });
+    }
+    return Promise.all([
+      load("https://www.tagesschau.de/api2u/homepage/", 8),
+      load("https://www.tagesschau.de/api2u/news/?regions=" + TAGESSCHAU_NRW_REGION, 4)
+    ]).then(function (res) {
+      if (!res[0].length && !res[1].length) return null;
+      var out = "Aktuelle Nachrichten der Tagesschau, nutze sie fuer deine Antwort:";
+      if (res[0].length) out += "\nBundesweit und international:\n" + res[0].join("\n");
+      if (res[1].length) out += "\nAus Nordrhein-Westfalen:\n" + res[1].join("\n");
+      return out;
+    });
+  }
+
+  // Datum/Uhrzeit, Wetter und Nachrichten zusammen holen (parallel, damit es schnell bleibt)
+  function fetchContext(question) {
+    var now = new Date();
+    var dateLine = "Heute ist " + now.toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long", year: "numeric" }) +
+      ", es ist " + now.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" }) + " Uhr.";
+    return Promise.all([fetchWeatherContext(question), fetchNewsContext(question)]).then(function (parts) {
+      return [dateLine].concat(parts.filter(Boolean)).join("\n\n");
+    });
+  }
+
   // ===================== DeepSeek-Anfrage =====================
-  function askDeepSeek(question, weatherContext, signal) {
+  // DeepSeek-Antwort als Stream: Die Antwort kommt Stück für Stück an. Jeder fertige
+  // Satz wird sofort an onSentence() gegeben, damit das Vorlesen schon beginnt,
+  // während DeepSeek noch am Rest schreibt.
+  function streamDeepSeek(question, weatherContext, signal, onSentence) {
     var sys = SYSTEM_PROMPT + (weatherContext ? ("\n\n" + weatherContext) : "");
+    var lineBuf = "";
+    var textBuf = "";
+    var MIN_SENTENCE = 25; // sehr kurze Stücke (z.B. "Heute ist der 5.") nicht einzeln vorlesen
+
+    function handleLine(line) {
+      line = line.trim();
+      if (line.indexOf("data:") !== 0) return;
+      var payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") return;
+      try {
+        var json = JSON.parse(payload);
+        var delta = json.choices && json.choices[0] && json.choices[0].delta && json.choices[0].delta.content;
+        if (delta) textBuf += delta;
+      } catch (e) {}
+    }
+
+    function emitSentences(final) {
+      var re = /[.!?]+["»«“”')]*\s+/g;
+      var m;
+      var cut = 0;
+      while ((m = re.exec(textBuf)) !== null) {
+        var endPos = m.index + m[0].length;
+        if (endPos - cut >= MIN_SENTENCE) {
+          onSentence(textBuf.slice(cut, endPos).trim());
+          cut = endPos;
+        }
+      }
+      textBuf = textBuf.slice(cut);
+      if (final && textBuf.trim()) {
+        onSentence(textBuf.trim());
+        textBuf = "";
+      }
+    }
+
+    function processChunk(chunk) {
+      lineBuf += chunk;
+      var lines = lineBuf.split("\n");
+      lineBuf = lines.pop();
+      lines.forEach(handleLine);
+      emitSentences(false);
+    }
+
     return fetch(DEEPSEEK_URL, {
       method: "POST",
       headers: {
@@ -318,47 +406,108 @@
           { role: "user", content: question }
         ],
         temperature: 0.6,
-        max_tokens: 220
+        max_tokens: 500,
+        stream: true
       }),
       signal: signal
     }).then(function (res) {
       if (!res.ok) throw new Error("HTTP " + res.status);
-      return res.json();
-    }).then(function (data) {
-      var answer = data && data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content;
-      return (answer || "Entschuldigung, ich habe gerade keine Antwort bekommen.").trim();
+      function finishStream() {
+        if (lineBuf) { handleLine(lineBuf); lineBuf = ""; }
+        emitSentences(true);
+      }
+      if (!res.body || !res.body.getReader) {
+        // Browser ohne Streaming-Unterstützung: ganze Antwort auf einmal verarbeiten
+        return res.text().then(function (t) { processChunk(t + "\n"); finishStream(); });
+      }
+      var reader = res.body.getReader();
+      var decoder = new TextDecoder("utf-8");
+      function pump() {
+        return reader.read().then(function (r) {
+          if (r.done) { processChunk(decoder.decode()); finishStream(); return; }
+          processChunk(decoder.decode(r.value, { stream: true }));
+          return pump();
+        });
+      }
+      return pump();
     });
   }
 
   // ===================== Frage -> Antwort Ablauf =====================
-  var PRE_ANSWER_PAUSE_MS = 2000; // hörbares Signal "jetzt kommt die Antwort"
-
-  function speakAfterPause(text) {
-    setTimeout(function () {
-      if (state !== STATE_ANSWERING) return; // zwischenzeitlich unterbrochen
-      speak(text, function () {
-        if (state === STATE_ANSWERING) setState(STATE_IDLE);
-      });
-    }, PRE_ANSWER_PAUSE_MS);
-  }
+  // Die 2 Sekunden Pause ("jetzt kommt die Antwort") zählen ab dem Moment, in dem die
+  // Frage verstanden wurde. Sie laufen also parallel zur Wartezeit auf DeepSeek und
+  // kommen nicht noch hinten drauf.
+  var PRE_ANSWER_PAUSE_MS = 2000;
+  var answerGen = 0; // zählt hoch bei jeder neuen Frage und jeder Unterbrechung
 
   function handleQuestion(question) {
-    diag(question);
+    answerGen++;
+    var gen = answerGen;
+    var t0 = Date.now();
+    var tFirstText = 0;
+    var tFirstSpeech = 0;
+    var speechQueue = [];
+    var speaking = false;
+    var streamFinished = false;
+    var waitTimer = null;
+
     setState(STATE_ANSWERING);
     currentAbortController = new AbortController();
     var signal = currentAbortController.signal;
 
-    fetchWeatherContext(question).then(function (weatherContext) {
-      if (state !== STATE_ANSWERING) return null; // zwischenzeitlich unterbrochen
-      return askDeepSeek(question, weatherContext, signal);
-    }).then(function (answer) {
-      if (answer === null) return;
-      if (state !== STATE_ANSWERING) return; // zwischenzeitlich unterbrochen
-      speakAfterPause(answer);
+    function sec(ms) { return (ms / 1000).toFixed(1).replace(".", ",") + " s"; }
+    function showTiming() {
+      var parts = [question];
+      if (tFirstText) parts.push("Text nach " + sec(tFirstText - t0));
+      if (tFirstSpeech) parts.push("Sprache nach " + sec(tFirstSpeech - t0));
+      diag(parts.join(" · "));
+    }
+    showTiming();
+
+    function current() { return gen === answerGen && state === STATE_ANSWERING; }
+
+    function speakNext() {
+      if (!current() || speaking || waitTimer) return;
+      if (!speechQueue.length) {
+        if (streamFinished) setState(STATE_IDLE);
+        return;
+      }
+      var wait = t0 + PRE_ANSWER_PAUSE_MS - Date.now();
+      if (wait > 0) {
+        waitTimer = setTimeout(function () { waitTimer = null; speakNext(); }, wait);
+        return;
+      }
+      speaking = true;
+      speak(speechQueue.shift(), function () {
+        speaking = false;
+        speakNext();
+      }, function () {
+        if (!tFirstSpeech) { tFirstSpeech = Date.now(); showTiming(); }
+      });
+    }
+
+    function enqueue(sentence) {
+      if (gen !== answerGen) return;
+      if (!tFirstText) { tFirstText = Date.now(); showTiming(); }
+      speechQueue.push(sentence);
+      speakNext();
+    }
+
+    function endWith(fallbackMessage) {
+      if (gen !== answerGen) return;
+      if (!tFirstText) enqueue(fallbackMessage);
+      streamFinished = true;
+      speakNext();
+    }
+
+    fetchContext(question).then(function (weatherContext) {
+      if (gen !== answerGen) return;
+      return streamDeepSeek(question, weatherContext, signal, enqueue);
+    }).then(function () {
+      endWith("Entschuldigung, ich habe gerade keine Antwort bekommen.");
     }).catch(function (err) {
-      if (err && err.name === "AbortError") return; // bewusst unterbrochen, nichts weiter tun
-      if (state !== STATE_ANSWERING) return;
-      speakAfterPause("Entschuldigung, es gab gerade ein Problem mit der Verbindung.");
+      if (err && err.name === "AbortError") return; // bewusst unterbrochen
+      endWith("Entschuldigung, es gab gerade ein Problem mit der Verbindung.");
     });
   }
 
@@ -405,6 +554,7 @@
   }
 
   function interruptAnswer() {
+    answerGen++; // laufende Antwort (Stream + Vorlese-Warteschlange) stoppen
     if (window.speechSynthesis) window.speechSynthesis.cancel();
     if (currentAbortController) { currentAbortController.abort(); currentAbortController = null; }
   }
