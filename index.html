@@ -140,7 +140,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "1.7.1";
+  var APP_VERSION = "1.8.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -192,13 +192,18 @@
   // kostenlos über einen offenen Proxy, kein Account nötig) und "webspeech" =
   // die eingebauten Stimmen des Geräts als Fallback, falls online nichts geht.
   var ONLINE_VOICES = [
-    { id: "Vicki", label: "Vicki – weiblich, Deutsch (empfohlen, neural)" },
-    { id: "Daniel", label: "Daniel – männlich, Deutsch (empfohlen, neural)" },
-    { id: "Marlene", label: "Marlene – weiblich, Deutsch (Standard)" },
-    { id: "Hans", label: "Hans – männlich, Deutsch (Standard)" }
+    { engine: "google", id: "de", label: "Google Deutsch – natürliche Stimme (empfohlen)" },
+    { engine: "polly", id: "Vicki", label: "Vicki – weiblich, Deutsch (Amazon, neural)" },
+    { engine: "polly", id: "Daniel", label: "Daniel – männlich, Deutsch (Amazon, neural)" },
+    { engine: "polly", id: "Marlene", label: "Marlene – weiblich, Deutsch (Amazon, Standard)" },
+    { engine: "polly", id: "Hans", label: "Hans – männlich, Deutsch (Amazon, Standard)" }
   ];
-  var DEFAULT_VOICE_SELECTION = { engine: "polly", id: "Vicki" };
+  var DEFAULT_VOICE_SELECTION = { engine: "google", id: "de" };
   var currentAudio = null;
+  // Zählt bei jeder Unterbrechung hoch, damit eine noch laufende, asynchrone
+  // Sprachausgabe-Kette (mehrere Audio-Häppchen hintereinander) sofort erkennt,
+  // dass sie veraltet ist, und nicht weiterspricht.
+  var ttsGeneration = 0;
 
   // Mobile Browser blockieren Audio.play(), wenn zu viel Zeit zwischen Antippen
   // (= Nutzeraktion) und dem Abspielen vergeht (hier: Wartezeit auf DeepSeek-Antwort).
@@ -247,6 +252,36 @@
       "&text=" + encodeURIComponent(text);
   }
 
+  function googleTtsUrl(text) {
+    return "https://translate.google.com/translate_tts?ie=UTF-8&tl=de&client=tw-ob&q=" + encodeURIComponent(text);
+  }
+
+  // Google TTS akzeptiert pro Anfrage nur recht kurze Texte -> in Sätze/Häppchen
+  // von max. ~170 Zeichen zerlegen, die dann nacheinander abgespielt werden.
+  function splitForTts(text, maxLen) {
+    maxLen = maxLen || 170;
+    var sentences = text.match(/[^.!?]+[.!?]*/g) || [text];
+    var chunks = [];
+    var current = "";
+    sentences.forEach(function (raw) {
+      var s = raw.trim();
+      if (!s) return;
+      if ((current + " " + s).trim().length > maxLen) {
+        if (current) chunks.push(current.trim());
+        if (s.length > maxLen) {
+          for (var i = 0; i < s.length; i += maxLen) chunks.push(s.slice(i, i + maxLen).trim());
+          current = "";
+        } else {
+          current = s;
+        }
+      } else {
+        current = (current + " " + s).trim();
+      }
+    });
+    if (current) chunks.push(current.trim());
+    return chunks.length ? chunks : [text];
+  }
+
   function speakBrowser(text, voiceURI, onDone) {
     if (!window.speechSynthesis) { if (onDone) onDone(); return; }
     window.speechSynthesis.cancel();
@@ -265,40 +300,84 @@
     try { window.speechSynthesis.speak(utter); } catch (e) { finish(); }
   }
 
-  function speakPolly(text, voiceId, onDone) {
-    // Dasselbe, bereits per Nutzer-Tap entsperrte <audio>-Element wiederverwenden -
-    // ein frisch erzeugtes Audio() würde auf vielen Mobilgeräten ohne direkte,
-    // ganz frische Nutzeraktion stumm blockiert (siehe unlockAudioPlayback).
+  // Spielt EINE Audio-URL über das wiederverwendete, entsperrte <audio>-Element ab.
+  // Ruft onOk() auf, wenn es zuende gespielt hat, onFail() bei jedem Fehler.
+  function playAudioUrl(url, myGen, onOk, onFail) {
+    if (myGen !== ttsGeneration) return;
     var audio = ttsAudioEl;
     currentAudio = audio;
-    var done = false;
+    var settled = false;
     function cleanup() {
       audio.removeEventListener("ended", onEnded);
       audio.removeEventListener("error", onError);
     }
-    function finish() { if (!done) { done = true; cleanup(); currentAudio = null; if (onDone) onDone(); } }
-    function fallback() {
-      if (done) return;
-      done = true; cleanup(); currentAudio = null;
-      // Online-Stimme nicht erreichbar -> auf Geräte-Stimme ausweichen, statt stumm zu bleiben
-      speakBrowser(text, null, onDone);
+    function onEnded() {
+      if (settled) return; settled = true; cleanup();
+      if (myGen !== ttsGeneration) return;
+      onOk();
     }
-    function onEnded() { finish(); }
-    function onError() { fallback(); }
+    function onError() {
+      if (settled) return; settled = true; cleanup();
+      if (myGen !== ttsGeneration) return;
+      onFail();
+    }
     audio.addEventListener("ended", onEnded);
     audio.addEventListener("error", onError);
-    audio.src = pollyUrl(text, voiceId);
+    audio.src = url;
     var p = audio.play();
-    if (p && p.catch) p.catch(fallback);
+    if (p && p.catch) p.catch(onError);
+  }
+
+  function speakGoogleChunks(chunks, idx, myGen, onDone, onEngineFail) {
+    if (myGen !== ttsGeneration) return;
+    if (idx >= chunks.length) { onDone(); return; }
+    playAudioUrl(googleTtsUrl(chunks[idx]), myGen, function () {
+      speakGoogleChunks(chunks, idx + 1, myGen, onDone, onEngineFail);
+    }, function () {
+      if (idx === 0) {
+        onEngineFail(); // erster Happen scheitert schon -> ganze Engine gilt als kaputt
+      } else {
+        onDone(); // schon etwas vorgelesen -> lieber sauber aufhören als Stimme mitten im Satz wechseln
+      }
+    });
+  }
+
+  function speakPolly(text, voiceId, myGen, onDone, onEngineFail) {
+    playAudioUrl(pollyUrl(text, voiceId), myGen, onDone, onEngineFail);
+  }
+
+  // Reihenfolge: gewählte Stimme zuerst, dann automatisch die anderen Online-Engines,
+  // ganz am Ende immer die Geräte-Stimme - damit nie Stille entsteht, egal was gerade
+  // erreichbar ist.
+  function buildEngineChain(sel) {
+    var chain = [sel];
+    if (sel.engine !== "google") chain.push({ engine: "google", id: "de" });
+    if (sel.engine !== "polly") chain.push({ engine: "polly", id: "Vicki" });
+    chain.push({ engine: "webspeech", id: null });
+    return chain;
+  }
+
+  function attemptChain(text, chain, i, myGen, onDone) {
+    if (myGen !== ttsGeneration) return;
+    if (i >= chain.length) { onDone(); return; }
+    var step = chain[i];
+    function next() { attemptChain(text, chain, i + 1, myGen, onDone); }
+    if (step.engine === "google") {
+      speakGoogleChunks(splitForTts(text), 0, myGen, onDone, next);
+    } else if (step.engine === "polly") {
+      speakPolly(text, step.id, myGen, onDone, next);
+    } else {
+      speakBrowser(text, null, onDone); // letzte Stufe - kein weiterer Fallback mehr nötig
+    }
   }
 
   function speak(text, onDone) {
+    ttsGeneration++;
+    var myGen = ttsGeneration;
     var sel = getStoredVoiceSelection() || DEFAULT_VOICE_SELECTION;
-    if (sel.engine === "polly") {
-      speakPolly(text, sel.id, onDone);
-    } else {
-      speakBrowser(text, sel.id, onDone);
-    }
+    attemptChain(text, buildEngineChain(sel), 0, myGen, function () {
+      if (myGen === ttsGeneration && onDone) onDone();
+    });
   }
 
   // ===================== Wake Lock (Bildschirm an) =====================
@@ -407,6 +486,17 @@
   }
 
   // ===================== Frage -> Antwort Ablauf =====================
+  var PRE_ANSWER_PAUSE_MS = 2000; // hörbares Signal "jetzt kommt die Antwort"
+
+  function speakAfterPause(text) {
+    setTimeout(function () {
+      if (state !== STATE_ANSWERING) return; // zwischenzeitlich unterbrochen
+      speak(text, function () {
+        if (state === STATE_ANSWERING) setState(STATE_IDLE);
+      });
+    }, PRE_ANSWER_PAUSE_MS);
+  }
+
   function handleQuestion(question) {
     diag(question);
     setState(STATE_ANSWERING);
@@ -419,15 +509,11 @@
     }).then(function (answer) {
       if (answer === null) return;
       if (state !== STATE_ANSWERING) return; // zwischenzeitlich unterbrochen
-      speak(answer, function () {
-        if (state === STATE_ANSWERING) setState(STATE_IDLE);
-      });
+      speakAfterPause(answer);
     }).catch(function (err) {
       if (err && err.name === "AbortError") return; // bewusst unterbrochen, nichts weiter tun
       if (state !== STATE_ANSWERING) return;
-      speak("Entschuldigung, es gab gerade ein Problem mit der Verbindung.", function () {
-        if (state === STATE_ANSWERING) setState(STATE_IDLE);
-      });
+      speakAfterPause("Entschuldigung, es gab gerade ein Problem mit der Verbindung.");
     });
   }
 
@@ -474,6 +560,7 @@
   }
 
   function interruptAnswer() {
+    ttsGeneration++; // laufende Sprachausgabe-Kette als veraltet markieren
     if (window.speechSynthesis) window.speechSynthesis.cancel();
     if (currentAudio) { try { currentAudio.pause(); } catch (e) {} currentAudio = null; }
     if (currentAbortController) { currentAbortController.abort(); currentAbortController = null; }
@@ -690,10 +777,12 @@
     }
 
     ONLINE_VOICES.forEach(function (ov) {
-      addRow(onlineList, "polly", ov.id, ov.label, function () {
+      addRow(onlineList, ov.engine, ov.id, ov.label, function () {
         if (window.speechSynthesis) window.speechSynthesis.cancel();
         if (currentAudio) { try { currentAudio.pause(); } catch (e) {} }
-        currentAudio = new Audio(pollyUrl("Hallo, so klinge ich, wenn ich antworte.", ov.id));
+        var previewText = "Hallo, so klinge ich, wenn ich antworte.";
+        var url = ov.engine === "google" ? googleTtsUrl(previewText) : pollyUrl(previewText, ov.id);
+        currentAudio = new Audio(url);
         currentAudio.play().catch(function () {});
       });
     });
