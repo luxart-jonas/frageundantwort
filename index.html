@@ -140,7 +140,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "2.2.0";
+  var APP_VERSION = "2.3.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -167,12 +167,12 @@
     "Du kannst im Internet suchen. Nutze die Suche fuer alles Aktuelle oder Lokale. " +
     "Wenn dir unten Wetterdaten oder Nachrichten mitgegeben werden, nutze sie. Erfinde nichts.";
 
-  // Gewünschte Länge: Nachrichten mindestens anderthalb Minuten, sonst etwa 30 bis 40 Sekunden.
-  var LENGTH_NEWS = "Laenge: Dies ist eine Nachrichten-Frage. Antworte ausfuehrlich mit etwa 230 bis 280 Woertern, " +
-    "das sind mindestens anderthalb Minuten Vorlesezeit. Erzaehle fuenf bis sieben Meldungen nacheinander, " +
-    "jeweils mit ein paar Saetzen, und beginne mit dem Wichtigsten.";
-  var LENGTH_NORMAL = "Laenge: Antworte mit etwa 70 bis 100 Woertern, das sind etwa 30 bis 40 Sekunden Vorlesezeit. " +
-    "Bei sehr einfachen Fragen darf es kuerzer sein.";
+  // Länge: keine Begrenzung. DeepSeek antwortet so vollständig wie im normalen Chat.
+  // Ist es zu lang, tippt man zum Unterbrechen und fragt nach einer kürzeren Version.
+  var LENGTH_RULE = "Laenge: Antworte vollstaendig und so ausfuehrlich, wie es die Frage verlangt, " +
+    "so wie du es auch im normalen Chat tun wuerdest, nur eben als Fliesstext zum Vorlesen. " +
+    "Bei Nachrichten erzaehle die wichtigsten Meldungen ausfuehrlich nacheinander. " +
+    "Wenn der Nutzer um eine kuerzere Fassung bittet, fasse deine vorige Antwort entsprechend kuerzer zusammen.";
 
   // ===================== Zustand =====================
   var STATE_IDLE = "idle";
@@ -269,7 +269,7 @@
       armIdleTimer();
     } else if (next === STATE_LISTENING) {
       bigEl.textContent = "Frage";
-      smallEl.textContent = "... ich höre zu";
+      smallEl.textContent = "ich höre zu – tippe, wenn du fertig bist";
     } else if (next === STATE_ANSWERING) {
       bigEl.textContent = "Antwort";
       smallEl.textContent = "unterbrich mich und stelle eine neue Frage";
@@ -355,8 +355,7 @@
   // Satz wird sofort an onSentence() gegeben, damit das Vorlesen schon beginnt,
   // während DeepSeek noch am Rest schreibt.
   function streamDeepSeek(question, weatherContext, signal, onSentence) {
-    var isNews = NEWS_RE.test(question);
-    var sys = SYSTEM_PROMPT + "\n\n" + (isNews ? LENGTH_NEWS : LENGTH_NORMAL) +
+    var sys = SYSTEM_PROMPT + "\n\n" + LENGTH_RULE +
       (weatherContext ? ("\n\n" + weatherContext) : "");
     var lineBuf = "";
     var textBuf = "";
@@ -412,12 +411,11 @@
       },
       body: JSON.stringify({
         model: DEEPSEEK_MODEL,
-        messages: [
-          { role: "system", content: sys },
-          { role: "user", content: question }
-        ],
+        messages: [{ role: "system", content: sys }]
+          .concat(getHistory())
+          .concat([{ role: "user", content: question }]),
         temperature: 0.6,
-        max_tokens: isNews ? 1400 : 500,
+        max_tokens: 3000,
         tools: [{ type: "deepseek_web_search" }], // DeepSeek sucht bei Bedarf selbst im Internet
         thinking: { type: "disabled" },            // ohne Denkmodus: deutlich schneller
         stream: true
@@ -446,12 +444,38 @@
     });
   }
 
+  // ===================== Gesprächsverlauf =====================
+  // Damit Nachfragen wie "Sag das kürzer" funktionieren, merkt sich die App die letzten
+  // Fragen und Antworten. Nach 10 Minuten ohne Frage beginnt ein neues Gespräch.
+  var HISTORY_MAX_EXCHANGES = 6;
+  var HISTORY_RESET_MS = 10 * 60 * 1000;
+  var history = [];          // [{q, a}]
+  var lastExchangeAt = 0;
+
+  function getHistory() {
+    if (Date.now() - lastExchangeAt > HISTORY_RESET_MS) history = [];
+    var msgs = [];
+    history.forEach(function (h) {
+      msgs.push({ role: "user", content: h.q });
+      msgs.push({ role: "assistant", content: h.a });
+    });
+    return msgs;
+  }
+
+  function rememberExchange(q, a) {
+    if (!q || !a) return;
+    history.push({ q: q, a: a });
+    if (history.length > HISTORY_MAX_EXCHANGES) history.shift();
+    lastExchangeAt = Date.now();
+  }
+
   // ===================== Frage -> Antwort Ablauf =====================
   // Die 2 Sekunden Pause ("jetzt kommt die Antwort") zählen ab dem Moment, in dem die
   // Frage verstanden wurde. Sie laufen also parallel zur Wartezeit auf DeepSeek und
   // kommen nicht noch hinten drauf.
   var PRE_ANSWER_PAUSE_MS = 2000;
   var answerGen = 0; // zählt hoch bei jeder neuen Frage und jeder Unterbrechung
+  var pendingRemember = null;
 
   function handleQuestion(question) {
     answerGen++;
@@ -463,6 +487,14 @@
     var speaking = false;
     var streamFinished = false;
     var waitTimer = null;
+    var fullAnswer = "";
+    var remembered = false;
+    function remember() {
+      if (remembered || !fullAnswer) return;
+      remembered = true;
+      rememberExchange(question, fullAnswer.trim());
+    }
+    pendingRemember = remember; // falls unterbrochen wird, wird das bisher Gehörte trotzdem gemerkt
 
     setState(STATE_ANSWERING);
     currentAbortController = new AbortController();
@@ -502,12 +534,14 @@
     function enqueue(sentence) {
       if (gen !== answerGen) return;
       if (!tFirstText) { tFirstText = Date.now(); showTiming(); }
+      fullAnswer += (fullAnswer ? " " : "") + sentence;
       speechQueue.push(sentence);
       speakNext();
     }
 
     function endWith(fallbackMessage) {
       if (gen !== answerGen) return;
+      if (tFirstText) remember();
       if (!tFirstText) enqueue(fallbackMessage);
       streamFinished = true;
       speakNext();
@@ -524,7 +558,16 @@
     });
   }
 
-  // ===================== Zuhören starten =====================
+  // ===================== Zuhören =====================
+  // Einmal tippen: Frage beginnt. Nochmal tippen: Frage wird abgeschickt.
+  // Vergisst man das zweite Tippen, geht es nach 5 Sekunden Stille automatisch weiter.
+  // Kurze Denkpausen beim Sprechen beenden die Frage also NICHT mehr.
+  // Technik: Die Spracherkennung von Chrome hört nach kurzer Stille von selbst auf.
+  // Die App startet sie dann sofort neu und sammelt die erkannten Stücke.
+  var SILENCE_SEND_MS = 5000;     // so lange Stille, dann automatisch abschicken
+  var NOTHING_SAID_MS = 12000;    // wird gar nichts gesagt: zurück zum Anfang
+  var listenSession = null;
+
   function startListening() {
     if (!SpeechRecognitionCtor) {
       speak("Entschuldigung, Spracherkennung wird auf diesem Gerät nicht unterstützt.", function () {
@@ -534,40 +577,91 @@
     }
     setState(STATE_LISTENING);
 
-    var recog = new SpeechRecognitionCtor();
-    currentRecognition = recog;
-    recog.lang = "de-DE";
-    recog.interimResults = false;
-    recog.maxAlternatives = 1;
-    recog.continuous = false;
-
-    recog.onresult = function (ev) {
-      var text = ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript;
-      if (text && text.trim()) {
-        handleQuestion(text.trim());
-      } else if (state === STATE_LISTENING) {
-        setState(STATE_IDLE);
-      }
+    var session = {
+      finalText: "",     // sicher erkannte Teile
+      interimText: "",   // gerade noch in Erkennung
+      recog: null,
+      timer: null,
+      done: false
     };
-    recog.onerror = function (ev) {
+    listenSession = session;
+
+    function heard() { return (session.finalText + " " + session.interimText).trim(); }
+
+    function armTimer() {
+      clearTimeout(session.timer);
+      session.timer = setTimeout(function () { finish(); }, heard() ? SILENCE_SEND_MS : NOTHING_SAID_MS);
+    }
+
+    function finish() {
+      if (session.done) return;
+      session.done = true;
+      clearTimeout(session.timer);
+      if (listenSession === session) listenSession = null;
+      var q = heard();
+      try { session.recog && session.recog.abort(); } catch (e) {}
       if (state !== STATE_LISTENING) return;
-      if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
-        speak("Ich habe keinen Zugriff auf das Mikrofon. Bitte in den Einstellungen erlauben.", function () {
-          setState(STATE_IDLE);
-        });
-      } else {
-        setState(STATE_IDLE);
-      }
-    };
-    recog.onend = function () {
-      if (state === STATE_LISTENING) setState(STATE_IDLE);
-    };
+      if (q) handleQuestion(q);
+      else setState(STATE_IDLE);
+    }
+    session.finish = finish;
 
-    try { recog.start(); } catch (e) { setState(STATE_IDLE); }
+    function startRecognizer() {
+      if (session.done) return;
+      var recog = new SpeechRecognitionCtor();
+      session.recog = recog;
+      currentRecognition = recog;
+      recog.lang = "de-DE";
+      recog.interimResults = true;
+      recog.maxAlternatives = 1;
+      recog.continuous = false;
+
+      recog.onresult = function (ev) {
+        if (session.done) return;
+        var interim = "";
+        for (var i = ev.resultIndex; i < ev.results.length; i++) {
+          var t = ev.results[i][0] ? ev.results[i][0].transcript : "";
+          if (ev.results[i].isFinal) {
+            if (t.trim()) session.finalText = (session.finalText + " " + t.trim()).trim();
+          } else {
+            interim += t;
+          }
+        }
+        session.interimText = interim.trim();
+        diag(heard());
+        armTimer();
+      };
+      recog.onspeechstart = function () { if (!session.done) armTimer(); };
+      recog.onerror = function (ev) {
+        if (session.done) return;
+        if (ev.error === "not-allowed" || ev.error === "service-not-allowed") {
+          session.done = true;
+          clearTimeout(session.timer);
+          speak("Ich habe keinen Zugriff auf das Mikrofon. Bitte in den Einstellungen erlauben.", function () {
+            setState(STATE_IDLE);
+          });
+        }
+        // "no-speech", "aborted" usw.: nicht schlimm, onend startet neu
+      };
+      recog.onend = function () {
+        if (session.done) return;
+        // Noch nicht abgeschickt: unfertiges Stück übernehmen und weiter zuhören
+        if (session.interimText) {
+          session.finalText = (session.finalText + " " + session.interimText).trim();
+          session.interimText = "";
+        }
+        setTimeout(startRecognizer, 150);
+      };
+      try { recog.start(); } catch (e) { setTimeout(startRecognizer, 300); }
+    }
+
+    armTimer();
+    startRecognizer();
   }
 
   function interruptAnswer() {
     answerGen++; // laufende Antwort (Stream + Vorlese-Warteschlange) stoppen
+    if (pendingRemember) { pendingRemember(); pendingRemember = null; }
     if (window.speechSynthesis) window.speechSynthesis.cancel();
     if (currentAbortController) { currentAbortController.abort(); currentAbortController = null; }
   }
@@ -582,8 +676,9 @@
       setState(STATE_IDLE);
     } else if (state === STATE_IDLE || state === STATE_STANDBY) {
       startListening();
+    } else if (state === STATE_LISTENING && listenSession) {
+      listenSession.finish(); // zweites Tippen: Frage abschicken
     }
-    // state === STATE_LISTENING: zusätzliche Taps werden ignoriert
   }
 
   function isFormField(el) {
