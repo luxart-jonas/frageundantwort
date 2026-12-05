@@ -23,6 +23,12 @@
     overscroll-behavior: none;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
   }
+  /* Eingabefeld beim Einrichten muss normal markierbar/einfügbar bleiben */
+  input, textarea {
+    -webkit-user-select: text; user-select: text;
+    -webkit-touch-callout: default;
+    touch-action: auto;
+  }
   body {
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     width: 100vw; height: 100vh; height: 100dvh;
@@ -79,7 +85,7 @@
   body.state-standby #diag { color: #222222; }
 </style>
 </head>
-<body class="state-idle" oncontextmenu="return false">
+<body class="state-idle">
   <div id="big">Frage</div>
   <div id="small">klicke hier</div>
   <div id="diag"></div>
@@ -355,7 +361,17 @@
     // state === STATE_LISTENING: zusätzliche Taps werden ignoriert
   }
 
+  function isFormField(el) {
+    return el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "BUTTON");
+  }
+
+  document.addEventListener("contextmenu", function (e) {
+    if (isFormField(e.target)) return; // Rechtsklick/"Einfügen"-Menü im Eingabefeld erlauben
+    e.preventDefault();
+  });
+
   document.addEventListener("click", function (e) {
+    if (isFormField(e.target)) return; // Setup-Formular bedient sich selbst
     e.preventDefault();
     handleTap();
   }, { passive: false });
