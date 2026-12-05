@@ -140,7 +140,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "2.3.0";
+  var APP_VERSION = "2.4.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -269,7 +269,7 @@
       armIdleTimer();
     } else if (next === STATE_LISTENING) {
       bigEl.textContent = "Frage";
-      smallEl.textContent = "ich höre zu – tippe, wenn du fertig bist";
+      smallEl.textContent = pressHeld ? "ich höre zu – loslassen, wenn du fertig bist" : "ich höre zu – tippe, wenn du fertig bist";
     } else if (next === STATE_ANSWERING) {
       bigEl.textContent = "Antwort";
       smallEl.textContent = "unterbrich mich und stelle eine neue Frage";
@@ -590,8 +590,12 @@
 
     function armTimer() {
       clearTimeout(session.timer);
-      session.timer = setTimeout(function () { finish(); }, heard() ? SILENCE_SEND_MS : NOTHING_SAID_MS);
+      session.timer = setTimeout(function () {
+        if (pressHeld) { armTimer(); return; } // Finger liegt noch auf: weiter zuhören
+        finish();
+      }, heard() ? SILENCE_SEND_MS : NOTHING_SAID_MS);
     }
+    session.rearm = armTimer;
 
     function finish() {
       if (session.done) return;
@@ -666,35 +670,78 @@
     if (currentAbortController) { currentAbortController.abort(); currentAbortController = null; }
   }
 
-  // ===================== Eingabe (ein Tap, egal wo) =====================
-  function handleTap() {
+  // ===================== Eingabe: Tippen oder Drücken-und-Halten =====================
+  // Drei Wege, eine Frage zu stellen:
+  //  1. Tippen, sprechen, nochmal tippen         -> Frage wird abgeschickt
+  //  2. Tippen, sprechen, 5 Sekunden still sein  -> Frage wird automatisch abgeschickt
+  //  3. Drücken und halten, sprechen, loslassen  -> Frage wird abgeschickt
+  // Die Aufnahme startet sofort beim Berühren, damit kein Wort verloren geht. Erst beim
+  // Loslassen entscheidet die App: kurz berührt = Tippen (weiter zuhören), lange gehalten
+  // = Drücken-und-Halten (abschicken).
+  var HOLD_MS = 700;           // ab so langer Berührung gilt es als "gedrückt halten"
+  var RELEASE_GRACE_MS = 600;  // nach dem Loslassen kurz warten, damit das letzte Wort noch ankommt
+  var pressHeld = false;       // Finger liegt gerade auf (Aufnahme per Halten)
+  var pressStart = 0;
+  var pressStartedListening = false;
+
+  function isFormField(el) {
+    return el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "BUTTON");
+  }
+  function isOutsideApp(el) {
+    // Bedienelemente, die nicht als "Frage-Taste" zählen
+    return isFormField(el) || (el && el.closest && el.closest("#hiddenSettings, #settingsOverlay, #setupWrap"));
+  }
+
+  function onPressStart(e) {
+    if (isOutsideApp(e.target)) return;
+    if (e.cancelable) e.preventDefault();
     requestWakeLock();
     if (window.speechSynthesis && window.speechSynthesis.paused) window.speechSynthesis.resume();
 
+    pressStartedListening = false;
     if (state === STATE_ANSWERING) {
       interruptAnswer();
       setState(STATE_IDLE);
     } else if (state === STATE_IDLE || state === STATE_STANDBY) {
+      pressHeld = true;
+      pressStart = Date.now();
       startListening();
+      pressStartedListening = (state === STATE_LISTENING);
+      if (!pressStartedListening) pressHeld = false;
     } else if (state === STATE_LISTENING && listenSession) {
       listenSession.finish(); // zweites Tippen: Frage abschicken
     }
   }
 
-  function isFormField(el) {
-    return el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "BUTTON");
+  function onPressEnd(e) {
+    if (!pressStartedListening) return;
+    pressStartedListening = false;
+    pressHeld = false;
+    var heldLong = Date.now() - pressStart >= HOLD_MS;
+    if (heldLong && state === STATE_LISTENING && listenSession) {
+      var session = listenSession;
+      setTimeout(function () { session.finish(); }, RELEASE_GRACE_MS); // losgelassen: abschicken
+    } else if (listenSession) {
+      listenSession.rearm(); // kurz getippt: normal weiter zuhören (5-Sekunden-Regel)
+      if (state === STATE_LISTENING) smallEl.textContent = "ich höre zu – tippe, wenn du fertig bist";
+    }
+  }
+
+  if (window.PointerEvent) {
+    document.addEventListener("pointerdown", onPressStart, { passive: false });
+    document.addEventListener("pointerup", onPressEnd);
+    document.addEventListener("pointercancel", onPressEnd);
+  } else {
+    document.addEventListener("touchstart", onPressStart, { passive: false });
+    document.addEventListener("touchend", onPressEnd);
+    document.addEventListener("mousedown", onPressStart);
+    document.addEventListener("mouseup", onPressEnd);
   }
 
   document.addEventListener("contextmenu", function (e) {
     if (isFormField(e.target)) return; // Rechtsklick/"Einfügen"-Menü im Eingabefeld erlauben
-    e.preventDefault();
+    e.preventDefault();                // langes Drücken soll kein Menü öffnen
   });
-
-  document.addEventListener("click", function (e) {
-    if (isFormField(e.target)) return; // Setup-Formular bedient sich selbst
-    e.preventDefault();
-    handleTap();
-  }, { passive: false });
 
   // ===================== Einmalige Einrichtung (API-Schlüssel) =====================
   function getStoredApiKey() {
@@ -708,6 +755,7 @@
     diag("");
 
     var wrap = document.createElement("div");
+    wrap.id = "setupWrap";
     wrap.style.display = "flex";
     wrap.style.flexDirection = "column";
     wrap.style.alignItems = "center";
