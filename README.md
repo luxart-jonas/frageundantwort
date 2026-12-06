@@ -14,8 +14,8 @@ Weiß = bereit. Grün = hört zu. Orange = Antwort.
 
 ## Technik
 
-- Aufnahme: eigene Mikrofon-Aufnahme im Browser (kein Android-Piepton), Spracherkennung über DeepSeek (`/v1/tools/asr`).
+- Aufnahme: eigene Mikrofon-Aufnahme im Browser (kein Android-Piepton), Spracherkennung über DeepSeek (`/v1/tools/asr`, via `frage-proxy`).
 - Vorlesen: Chrome auf Android (Stimme aus den Android-Einstellungen „Text-in-Sprache").
 - Antworten: DeepSeek (`deepseek-flash`) mit eingebauter Internetsuche; dazu Wetter von Open-Meteo und Meldungen der Tagesschau.
-- Der DeepSeek-Schlüssel steht nicht im Code. Er wird beim ersten Start einmal pro Gerät eingegeben und nur im Browser gespeichert.
-- Verstecktes Menü (Schlüssel, Stimme): 5x schnell unten links in die Ecke tippen.
+- Kein Schlüssel im Browser: Die App spricht mit der Supabase-Funktion `frage-proxy`, die den DeepSeek-Schlüssel geheim hält (Secret `DEEPSEEK_API_KEY`) und Modell, Internetsuche und Grenzen fest vorgibt. Niemand muss etwas einrichten.
+- Verstecktes Menü (Stimme): 5x schnell unten links in die Ecke tippen.

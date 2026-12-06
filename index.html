@@ -165,19 +165,19 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "3.1.1";
+  var APP_VERSION = "3.2.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
-  // Der API-Schlüssel steht NICHT im Code (sonst wäre er in der Git-Historie
-  // sichtbar). Er wird einmalig beim ersten Start abgefragt und danach nur
-  // lokal im Browser gespeichert (localStorage) - pro Gerät einmal nötig.
-  var API_KEY_STORAGE = "deepseek_api_key";
+  // Die App spricht nicht direkt mit DeepSeek, sondern mit einer kleinen Funktion
+  // bei Supabase (frage-proxy). Dort liegt der DeepSeek-Schlüssel geheim; Modell,
+  // Internetsuche und Grenzen sind dort fest eingestellt. Niemand muss einen
+  // Schlüssel eingeben, und im Browser steht keiner.
+  // Der Supabase-Schlüssel unten ist der öffentliche "anon"-Schlüssel (für den Browser gedacht).
+  var PROXY_URL = "https://ormpszktwwiahjooukjk.supabase.co/functions/v1/frage-proxy";
+  var SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ybXBzemt0d3dpYWhqb291a2prIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA4NzM5NTAsImV4cCI6MjA5NjQ0OTk1MH0.Jz4rKTlrvRbfdxS1e8fRkwXeD3CJsITeC6Q4lDBjfCc";
+  var PROXY_HEADERS = { "Authorization": "Bearer " + SUPABASE_ANON_KEY, "apikey": SUPABASE_ANON_KEY };
   var VOICE_STORAGE = "deepseek_voice_uri";
-  var DEEPSEEK_API_KEY = null;
-  var DEEPSEEK_URL = "https://api.deepseek.com/chat/completions";
-  var DEEPSEEK_ASR_URL = "https://api.deepseek.com/v1/tools/asr"; // Spracherkennung (Audio -> Text)
-  var DEEPSEEK_MODEL = "deepseek-flash"; // kann selbst im Internet suchen (deepseek_web_search)
   var IDLE_STANDBY_MS = 20000; // 20 Sekunden bis Standby
 
   // Rösrath, Am Hammer 11 (ungefähre Koordinaten) - für echte Wetterdaten
@@ -431,22 +431,19 @@
       emitSentences(false);
     }
 
-    return fetch(DEEPSEEK_URL, {
+    // Modell (deepseek-flash), Internetsuche und Streaming stellt frage-proxy fest ein.
+    return fetch(PROXY_URL + "?action=chat", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "Authorization": "Bearer " + DEEPSEEK_API_KEY
+        "Authorization": PROXY_HEADERS.Authorization,
+        "apikey": PROXY_HEADERS.apikey
       },
       body: JSON.stringify({
-        model: DEEPSEEK_MODEL,
         messages: [{ role: "system", content: sys }]
           .concat(getHistory())
           .concat([{ role: "user", content: question }]),
-        temperature: 0.6,
-        max_tokens: 3000,
-        tools: [{ type: "deepseek_web_search" }], // DeepSeek sucht bei Bedarf selbst im Internet
-        thinking: { type: "disabled" },            // ohne Denkmodus: deutlich schneller
-        stream: true
+        max_tokens: 3000
       }),
       signal: signal
     }).then(function (res) {
@@ -643,9 +640,9 @@
   function transcribe(wav, signal) {
     var fd = new FormData();
     fd.append("file", wav, "frage.wav");
-    return fetch(DEEPSEEK_ASR_URL, {
+    return fetch(PROXY_URL + "?action=asr", {
       method: "POST",
-      headers: { "Authorization": "Bearer " + DEEPSEEK_API_KEY },
+      headers: PROXY_HEADERS,
       body: fd,
       signal: signal
     }).then(function (r) {
@@ -738,7 +735,7 @@
   }
   function isOutsideApp(el) {
     // Bedienelemente, die nicht als "Frage-Taste" zählen
-    return isFormField(el) || (el && el.closest && el.closest("#hiddenSettings, #settingsOverlay, #setupWrap"));
+    return isFormField(el) || (el && el.closest && el.closest("#hiddenSettings, #settingsOverlay"));
   }
 
   function onPressStart(e) {
@@ -805,89 +802,8 @@
     e.preventDefault();                // langes Drücken soll kein Menü öffnen
   });
 
-  // ===================== Einmalige Einrichtung (API-Schlüssel) =====================
-  function getStoredApiKey() {
-    try { return localStorage.getItem(API_KEY_STORAGE) || null; } catch (e) { return null; }
-  }
-
-  function showSetup() {
-    document.body.className = "state-idle";
-    bigEl.textContent = "";
-    smallEl.textContent = "";
-    diag("");
-
-    var wrap = document.createElement("div");
-    wrap.id = "setupWrap";
-    wrap.style.display = "flex";
-    wrap.style.flexDirection = "column";
-    wrap.style.alignItems = "center";
-    wrap.style.gap = "18px";
-    wrap.style.padding = "0 8vw";
-    wrap.style.width = "100%";
-
-    var label = document.createElement("div");
-    label.textContent = "Einrichtung: DeepSeek-API-Schlüssel eingeben";
-    label.style.fontSize = "clamp(18px, 4.2vw, 30px)";
-    label.style.fontWeight = "700";
-    label.style.color = "#000";
-    label.style.textAlign = "center";
-
-    var input = document.createElement("input");
-    input.type = "password";
-    input.placeholder = "sk-...";
-    input.autocomplete = "off";
-    input.autocapitalize = "off";
-    input.spellcheck = false;
-    input.style.fontSize = "20px";
-    input.style.padding = "14px";
-    input.style.width = "min(85vw, 440px)";
-    input.style.textAlign = "center";
-    input.style.border = "2px solid #000";
-    input.style.borderRadius = "10px";
-    input.style.boxSizing = "border-box";
-
-    var btn = document.createElement("button");
-    btn.textContent = "Speichern";
-    btn.style.fontSize = "20px";
-    btn.style.fontWeight = "700";
-    btn.style.padding = "14px 32px";
-    btn.style.border = "2px solid #000";
-    btn.style.borderRadius = "10px";
-    btn.style.background = "#000";
-    btn.style.color = "#fff";
-    btn.style.cursor = "pointer";
-
-    var hint = document.createElement("div");
-    hint.textContent = "Nur einmal pro Gerät nötig - wird nur lokal gespeichert, nicht auf GitHub.";
-    hint.style.fontSize = "clamp(13px, 3vw, 16px)";
-    hint.style.color = "#555";
-    hint.style.textAlign = "center";
-
-    function save() {
-      var v = input.value.trim();
-      if (!v) { input.focus(); return; }
-      try { localStorage.setItem(API_KEY_STORAGE, v); } catch (e) {}
-      wrap.remove();
-      init();
-    }
-    btn.addEventListener("click", function (e) { e.stopPropagation(); save(); });
-    input.addEventListener("keydown", function (e) {
-      e.stopPropagation();
-      if (e.key === "Enter") save();
-    });
-    input.addEventListener("click", function (e) { e.stopPropagation(); });
-    input.addEventListener("focus", function (e) { e.stopPropagation(); });
-
-    wrap.appendChild(label);
-    wrap.appendChild(input);
-    wrap.appendChild(btn);
-    wrap.appendChild(hint);
-    document.body.appendChild(wrap);
-    setTimeout(function () { input.focus(); }, 50);
-  }
-
   // ===================== Verstecktes Einstellungsmenü =====================
-  // 5x in die untere linke Ecke tippen öffnet Stimmen-Auswahl + API-Key.
+  // 5x in die untere linke Ecke tippen öffnet die Stimmen-Auswahl.
   function openSettings() {
     if (window.speechSynthesis) window.speechSynthesis.cancel();
     if (currentAbortController) interruptAnswer();
@@ -902,16 +818,6 @@
     title.textContent = "Einstellungen";
     overlay.appendChild(title);
 
-    var keyLabel = document.createElement("div");
-    keyLabel.className = "st-label";
-    keyLabel.textContent = "DeepSeek API-Schlüssel";
-    overlay.appendChild(keyLabel);
-
-    var keyInput = document.createElement("input");
-    keyInput.type = "password";
-    keyInput.autocomplete = "off";
-    keyInput.value = getStoredApiKey() || "";
-    overlay.appendChild(keyInput);
 
     var voiceLabel = document.createElement("div");
     voiceLabel.className = "st-label";
@@ -1012,8 +918,6 @@
     saveBtn.textContent = "Speichern";
     saveBtn.addEventListener("click", function (e) {
       e.stopPropagation();
-      var k = keyInput.value.trim();
-      if (k) { try { localStorage.setItem(API_KEY_STORAGE, k); } catch (err) {} }
       var checkedRow = overlay.querySelector(".st-voice-row input[type=radio]:checked");
       if (checkedRow) {
         var parentRow = checkedRow.closest(".st-voice-row");
@@ -1051,8 +955,8 @@
 
   // ===================== Start =====================
   function init() {
-    DEEPSEEK_API_KEY = getStoredApiKey();
-    if (!DEEPSEEK_API_KEY) { showSetup(); return; }
+    // Früher wurde der DeepSeek-Schlüssel im Browser gespeichert - jetzt nicht mehr nötig, aufräumen.
+    try { localStorage.removeItem("deepseek_api_key"); } catch (e) {}
     setState(STATE_IDLE);
     requestWakeLock();
   }
