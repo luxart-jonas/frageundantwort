@@ -72,11 +72,13 @@
   #help b { color: #000000; }
   body.state-idle #help { display: block; }
 
-  /* Countdown 3-2-1 in sehr großen Zahlen */
-  body.counting #big { font-size: clamp(140px, 48vw, 460px); }
+  body.state-idle { background: #ffffff; }
+  body.state-idle #small { color: #444444; }
 
-  body.state-idle, body.state-listening { background: #ffffff; }
-  body.state-idle #small, body.state-listening #small { color: #444444; }
+  /* Lauschen (Finger liegt auf) = grün */
+  body.state-listening { background: #00c853; }
+  body.state-listening #big { color: #002611; }
+  body.state-listening #small { color: #00361a; }
 
   body.state-listening #big { animation: pulse 1.6s ease-in-out infinite; }
   @media (prefers-reduced-motion: reduce) {
@@ -150,8 +152,7 @@
   <div id="big">Frage</div>
   <div id="small"></div>
   <div id="help">
-    <div><b>Lang drücken</b> – Frage sprechen – <b>loslassen</b>.<br>Dann kommt die Antwort.</div>
-    <div><b>Einmal tippen</b> – Frage sprechen.<br>Nach einer Pause zählt es 3 – 2 – 1, dann kommt die Antwort.<br>Oder nochmal tippen, dann geht es sofort.</div>
+    <div><b>Gedrückt halten</b> – Frage sprechen – <b>loslassen</b>.<br>Dann kommt die Antwort.</div>
     <div><b>Während der Antwort tippen</b> = Stopp.</div>
   </div>
   <div id="diag"></div>
@@ -165,7 +166,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "3.0.0";
+  var APP_VERSION = "3.1.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -284,7 +285,7 @@
   // ===================== Zustandswechsel =====================
   function showListeningUI() {
     bigEl.textContent = "Frage";
-    smallEl.textContent = pressHeld ? "ich höre zu – loslassen, wenn du fertig bist" : "ich höre zu – tippe, wenn du fertig bist";
+    smallEl.textContent = "ich höre zu – loslassen, wenn du fertig bist";
   }
 
   function setState(next) {
@@ -598,17 +599,10 @@
   }
 
   // ===================== Zuhören (eigene Aufnahme) =====================
-  // Die App nimmt selbst über das Mikrofon auf, statt die Spracherkennung von Android
-  // zu nutzen. Dadurch gibt es keinen Android-Piepton mehr. Stille erkennt die App am
-  // Mikrofon-Pegel. Die fertige Aufnahme geht an die Spracherkennung von DeepSeek.
-  //  - Halten-Modus: Nur das Loslassen schickt ab.
-  //  - Tipp-Modus: Nach 1 s Stille Countdown 3-2-1, dann abschicken. Weitersprechen bricht ab.
-  var COUNTDOWN_DELAY_MS = 1000;  // so lange Stille (Tipp-Modus), dann beginnt der Countdown
-  var COUNTDOWN_FROM = 3;         // 3 - 2 - 1, je 1 Sekunde
-  var NOTHING_SAID_MS = 12000;    // wird gar nichts gesagt: zurück zum Anfang
+  // Solange der Finger aufliegt, nimmt die App über das Mikrofon auf (Bildschirm grün).
+  // Beim Loslassen geht die Aufnahme an die Spracherkennung von DeepSeek (Bildschirm orange).
+  // Die eigene Aufnahme ersetzt die Spracherkennung von Android - dadurch kein Piepton.
   var MAX_RECORD_MS = 115000;     // DeepSeek erlaubt höchstens 120 s Audio
-  var MIN_SPEECH_MS = 250;        // so viel Sprache muss es mindestens sein, sonst gilt es als "nichts gesagt"
-  var MIN_LEVEL = 0.015;          // Mindest-Pegel, ab dem etwas als Sprache zählt
   var listenSession = null;
   var audioCtx = null;
 
@@ -669,47 +663,8 @@
     }
     setState(STATE_LISTENING);
 
-    var session = {
-      chunks: [], speechMs: 0, recentLevels: [],
-      timer: null, cdTimer: null, maxTimer: null, counting: false, done: false,
-      stream: null, src: null, node: null
-    };
+    var session = { chunks: [], done: false, stream: null, src: null, node: null, maxTimer: null };
     listenSession = session;
-
-    function heard() { return session.speechMs >= MIN_SPEECH_MS; }
-
-    function stopCountdown() {
-      clearTimeout(session.cdTimer);
-      if (!session.counting) return;
-      session.counting = false;
-      document.body.classList.remove("counting");
-      if (state === STATE_LISTENING && !session.done) showListeningUI();
-    }
-
-    function startCountdown() {
-      if (session.done || pressHeld || state !== STATE_LISTENING) return;
-      session.counting = true;
-      document.body.classList.add("counting");
-      smallEl.textContent = "gleich kommt die Antwort";
-      var n = COUNTDOWN_FROM;
-      (function tick() {
-        if (session.done || !session.counting) return;
-        if (n === 0) { finish(); return; }
-        bigEl.textContent = String(n);
-        n--;
-        session.cdTimer = setTimeout(tick, 1000);
-      })();
-    }
-
-    // Wird bei jedem Stück Sprache neu gestellt.
-    function armTimer() {
-      clearTimeout(session.timer);
-      stopCountdown();
-      if (session.done || pressHeld) return;
-      if (!heard()) { session.timer = setTimeout(finish, NOTHING_SAID_MS); return; }
-      session.timer = setTimeout(startCountdown, COUNTDOWN_DELAY_MS);
-    }
-    session.rearm = armTimer;
 
     function releaseMic() {
       try { session.node && session.node.disconnect(); } catch (e) {}
@@ -717,19 +672,26 @@
       if (session.stream) session.stream.getTracks().forEach(function (t) { t.stop(); });
     }
 
-    function finish() {
-      if (session.done) return;
+    function end() {
+      if (session.done) return false;
       session.done = true;
-      clearTimeout(session.timer); clearTimeout(session.cdTimer); clearTimeout(session.maxTimer);
-      session.counting = false;
-      document.body.classList.remove("counting");
+      clearTimeout(session.maxTimer);
       if (listenSession === session) listenSession = null;
       releaseMic(); // Mikrofon sofort frei geben (sonst kann Android die Wiedergabe leiser schalten)
-      if (state !== STATE_LISTENING) return;
-      if (!heard()) { setState(STATE_IDLE); return; }
-      handleQuestion(encodeWav(session.chunks, ctx.sampleRate));
+      return true;
     }
-    session.finish = finish;
+
+    // Losgelassen: Aufnahme abschicken
+    session.send = function () {
+      if (!end()) return;
+      if (!session.chunks.length) { setState(STATE_IDLE); return; }
+      handleQuestion(encodeWav(session.chunks, ctx.sampleRate));
+    };
+    // Nur kurz berührt: verwerfen, zurück zum Anfang
+    session.cancel = function () {
+      if (!end()) return;
+      if (state === STATE_LISTENING) setState(STATE_IDLE);
+    };
 
     navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
@@ -739,40 +701,20 @@
       var src = ctx.createMediaStreamSource(stream);
       var node = ctx.createScriptProcessor(4096, 1, 1);
       node.onaudioprocess = function (ev) {
-        if (session.done) return;
-        var data = ev.inputBuffer.getChannelData(0);
-        session.chunks.push(new Float32Array(data));
-        var sum = 0;
-        for (var k = 0; k < data.length; k++) sum += data[k] * data[k];
-        var rms = Math.sqrt(sum / data.length);
-        // Grundgeräusch (z.B. Fernseher, Kühlschrank) = die leisesten Momente der letzten ~3 s.
-        // Als Sprache zählt nur, was deutlich lauter ist.
-        session.recentLevels.push(rms);
-        if (session.recentLevels.length > 36) session.recentLevels.shift();
-        var sorted = session.recentLevels.slice().sort(function (a, b) { return a - b; });
-        var noise = sorted[Math.floor(sorted.length * 0.15)];
-        var threshold = Math.max(MIN_LEVEL, noise * 2.5);
-        if (rms > threshold) {
-          session.speechMs += data.length / ctx.sampleRate * 1000;
-          armTimer();
-        }
+        if (!session.done) session.chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
       };
       src.connect(node);
       node.connect(ctx.destination); // nötig, damit die Verarbeitung läuft (gibt nur Stille aus)
       session.src = src;
       session.node = node;
     }).catch(function () {
-      if (session.done) return;
-      session.done = true;
-      clearTimeout(session.timer); clearTimeout(session.maxTimer);
-      if (listenSession === session) listenSession = null;
+      if (!end()) return;
       speak("Ich habe keinen Zugriff auf das Mikrofon. Bitte in den Einstellungen erlauben.", function () {
         setState(STATE_IDLE);
       });
     });
 
-    armTimer();
-    session.maxTimer = setTimeout(finish, MAX_RECORD_MS);
+    session.maxTimer = setTimeout(function () { setState(STATE_ANSWERING); session.send(); }, MAX_RECORD_MS);
   }
 
   function interruptAnswer() {
@@ -782,17 +724,13 @@
     if (currentAbortController) { currentAbortController.abort(); currentAbortController = null; }
   }
 
-  // ===================== Eingabe: Tippen oder Drücken-und-Halten =====================
-  // Drei Wege, eine Frage zu stellen:
-  //  1. Tippen, sprechen, nochmal tippen         -> Frage wird abgeschickt
-  //  2. Tippen, sprechen, 5 Sekunden still sein  -> Frage wird automatisch abgeschickt
-  //  3. Drücken und halten, sprechen, loslassen  -> Frage wird abgeschickt
-  // Die Aufnahme startet sofort beim Berühren, damit kein Wort verloren geht. Erst beim
-  // Loslassen entscheidet die App: kurz berührt = Tippen (weiter zuhören), lange gehalten
-  // = Drücken-und-Halten (abschicken).
-  var HOLD_MS = 700;           // ab so langer Berührung gilt es als "gedrückt halten"
-  var RELEASE_GRACE_MS = 600;  // nach dem Loslassen kurz warten, damit das letzte Wort noch ankommt
-  var pressHeld = false;       // Finger liegt gerade auf (Aufnahme per Halten)
+  // ===================== Eingabe: Drücken und Halten =====================
+  // Gedrückt halten = Frage sprechen (grün). Loslassen = Antwort kommt (orange).
+  // Während der Antwort einmal tippen = Stopp.
+  // Die Aufnahme startet sofort beim Berühren, damit kein Wort verloren geht.
+  // War die Berührung nur kurz (versehentlich), wird sie verworfen.
+  var MIN_HOLD_MS = 500;      // kürzere Berührungen gelten als versehentlich
+  var RELEASE_TAIL_MS = 300;  // nach dem Loslassen noch kurz weiter aufnehmen (letzte Silbe)
   var pressStart = 0;
   var pressStartedListening = false;
 
@@ -812,31 +750,30 @@
 
     pressStartedListening = false;
     if (state === STATE_ANSWERING) {
-      interruptAnswer();
+      interruptAnswer();          // Tippen während der Antwort = Stopp
       setState(STATE_IDLE);
     } else if (state === STATE_IDLE || state === STATE_STANDBY) {
-      pressHeld = true;
       pressStart = Date.now();
       startListening();
       pressStartedListening = (state === STATE_LISTENING);
-      if (!pressStartedListening) pressHeld = false;
-    } else if (state === STATE_LISTENING && listenSession) {
-      listenSession.finish(); // zweites Tippen: Frage abschicken
     }
   }
 
   function onPressEnd(e) {
     if (!pressStartedListening) return;
     pressStartedListening = false;
-    pressHeld = false;
-    var heldLong = Date.now() - pressStart >= HOLD_MS;
-    if (heldLong && state === STATE_LISTENING && listenSession) {
-      var session = listenSession;
-      setTimeout(function () { session.finish(); }, RELEASE_GRACE_MS); // losgelassen: abschicken
-    } else if (listenSession) {
-      listenSession.rearm(); // kurz getippt: normal weiter zuhören (5-Sekunden-Regel)
-      if (state === STATE_LISTENING) smallEl.textContent = "ich höre zu – tippe, wenn du fertig bist";
+    var session = listenSession;
+    if (!session || state !== STATE_LISTENING) return;
+    if (Date.now() - pressStart < MIN_HOLD_MS) {
+      session.cancel();
+      return;
     }
+    // Losgelassen: sofort orange, die letzte Silbe noch kurz mit aufnehmen, dann abschicken
+    setState(STATE_ANSWERING);
+    setTimeout(function () {
+      if (state === STATE_ANSWERING) session.send();
+      else session.cancel(); // inzwischen per Tippen gestoppt
+    }, RELEASE_TAIL_MS);
   }
 
   // Touch (Handy): Die App verarbeitet Berührungen selbst. preventDefault beim Aufsetzen
