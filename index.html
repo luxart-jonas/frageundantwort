@@ -19,7 +19,7 @@
     overflow: hidden;
     -webkit-user-select: none; user-select: none;
     -webkit-touch-callout: none;
-    touch-action: manipulation;
+    touch-action: none; /* Chrome darf Berührungen nicht als Scrollen/Langdrücken abbrechen */
     overscroll-behavior: none;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
   }
@@ -46,6 +46,7 @@
     text-align: center;
     transition: color 0.6s ease;
   }
+  #small:empty { display: none; }
   #small {
     font-weight: 600;
     font-size: clamp(20px, 5.2vw, 46px);
@@ -55,6 +56,24 @@
     padding: 0 6vw;
     transition: color 0.6s ease;
   }
+
+  /* Erklärung auf dem Startbildschirm (für Angehörige) */
+  #help {
+    display: none;
+    margin-top: clamp(22px, 6vw, 56px);
+    padding: 0 7vw;
+    max-width: 760px;
+    color: #333333;
+    font-size: clamp(16px, 4.3vw, 30px);
+    line-height: 1.35;
+    text-align: center;
+  }
+  #help div { margin-bottom: clamp(12px, 3.5vw, 26px); }
+  #help b { color: #000000; }
+  body.state-idle #help { display: block; }
+
+  /* Countdown 3-2-1 in sehr großen Zahlen */
+  body.counting #big { font-size: clamp(140px, 48vw, 460px); }
 
   body.state-idle, body.state-listening { background: #ffffff; }
   body.state-idle #small, body.state-listening #small { color: #444444; }
@@ -99,6 +118,7 @@
   }
 
   #settingsOverlay {
+    touch-action: pan-y;
     position: fixed; inset: 0; background: #ffffff; z-index: 10000;
     overflow-y: auto; display: flex; flex-direction: column; align-items: center;
     padding: 6vh 6vw 10vh; gap: 10px;
@@ -128,7 +148,12 @@
 </head>
 <body class="state-idle">
   <div id="big">Frage</div>
-  <div id="small">klicke hier</div>
+  <div id="small"></div>
+  <div id="help">
+    <div><b>Lang drücken</b> – Frage sprechen – <b>loslassen</b>.<br>Dann kommt die Antwort.</div>
+    <div><b>Einmal tippen</b> – Frage sprechen.<br>Nach einer Pause zählt es 3 – 2 – 1, dann kommt die Antwort.<br>Oder nochmal tippen, dann geht es sofort.</div>
+    <div><b>Während der Antwort tippen</b> = Stopp.</div>
+  </div>
   <div id="diag"></div>
   <div id="version"></div>
   <div id="hiddenSettings" aria-hidden="true"></div>
@@ -140,7 +165,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "2.4.0";
+  var APP_VERSION = "2.5.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -258,6 +283,11 @@
   }
 
   // ===================== Zustandswechsel =====================
+  function showListeningUI() {
+    bigEl.textContent = "Frage";
+    smallEl.textContent = pressHeld ? "ich höre zu – loslassen, wenn du fertig bist" : "ich höre zu – tippe, wenn du fertig bist";
+  }
+
   function setState(next) {
     state = next;
     document.body.className = "state-" + next;
@@ -265,11 +295,10 @@
 
     if (next === STATE_IDLE) {
       bigEl.textContent = "Frage";
-      smallEl.textContent = "klicke hier";
+      smallEl.textContent = "";
       armIdleTimer();
     } else if (next === STATE_LISTENING) {
-      bigEl.textContent = "Frage";
-      smallEl.textContent = pressHeld ? "ich höre zu – loslassen, wenn du fertig bist" : "ich höre zu – tippe, wenn du fertig bist";
+      showListeningUI();
     } else if (next === STATE_ANSWERING) {
       bigEl.textContent = "Antwort";
       smallEl.textContent = "unterbrich mich und stelle eine neue Frage";
@@ -564,7 +593,8 @@
   // Kurze Denkpausen beim Sprechen beenden die Frage also NICHT mehr.
   // Technik: Die Spracherkennung von Chrome hört nach kurzer Stille von selbst auf.
   // Die App startet sie dann sofort neu und sammelt die erkannten Stücke.
-  var SILENCE_SEND_MS = 5000;     // so lange Stille, dann automatisch abschicken
+  var COUNTDOWN_DELAY_MS = 1000;  // so lange Stille (Tipp-Modus), dann beginnt der Countdown
+  var COUNTDOWN_FROM = 3;         // 3 - 2 - 1, je 1 Sekunde -> insgesamt 4 s Stille bis zum Abschicken
   var NOTHING_SAID_MS = 12000;    // wird gar nichts gesagt: zurück zum Anfang
   var listenSession = null;
 
@@ -588,12 +618,38 @@
 
     function heard() { return (session.finalText + " " + session.interimText).trim(); }
 
+    function stopCountdown() {
+      clearTimeout(session.cdTimer);
+      if (!session.counting) return;
+      session.counting = false;
+      document.body.classList.remove("counting");
+      if (state === STATE_LISTENING && !session.done) showListeningUI();
+    }
+
+    function startCountdown() {
+      if (session.done || pressHeld || state !== STATE_LISTENING) return;
+      session.counting = true;
+      document.body.classList.add("counting");
+      smallEl.textContent = "gleich kommt die Antwort";
+      var n = COUNTDOWN_FROM;
+      (function tick() {
+        if (session.done || !session.counting) return;
+        if (n === 0) { finish(); return; }
+        bigEl.textContent = String(n);
+        n--;
+        session.cdTimer = setTimeout(tick, 1000);
+      })();
+    }
+
+    // Wird bei jedem erkannten Wort neu gestellt.
+    // Halten-Modus: gar keine Automatik, nur das Loslassen schickt ab.
+    // Tipp-Modus: nach 1 s Stille Countdown 3-2-1, Weitersprechen bricht ihn ab.
     function armTimer() {
       clearTimeout(session.timer);
-      session.timer = setTimeout(function () {
-        if (pressHeld) { armTimer(); return; } // Finger liegt noch auf: weiter zuhören
-        finish();
-      }, heard() ? SILENCE_SEND_MS : NOTHING_SAID_MS);
+      stopCountdown();
+      if (session.done || pressHeld) return;
+      if (!heard()) { session.timer = setTimeout(finish, NOTHING_SAID_MS); return; }
+      session.timer = setTimeout(startCountdown, COUNTDOWN_DELAY_MS);
     }
     session.rearm = armTimer;
 
@@ -601,6 +657,9 @@
       if (session.done) return;
       session.done = true;
       clearTimeout(session.timer);
+      clearTimeout(session.cdTimer);
+      session.counting = false;
+      document.body.classList.remove("counting");
       if (listenSession === session) listenSession = null;
       var q = heard();
       try { session.recog && session.recog.abort(); } catch (e) {}
@@ -727,16 +786,30 @@
     }
   }
 
-  if (window.PointerEvent) {
-    document.addEventListener("pointerdown", onPressStart, { passive: false });
-    document.addEventListener("pointerup", onPressEnd);
-    document.addEventListener("pointercancel", onPressEnd);
-  } else {
-    document.addEventListener("touchstart", onPressStart, { passive: false });
-    document.addEventListener("touchend", onPressEnd);
-    document.addEventListener("mousedown", onPressStart);
-    document.addEventListener("mouseup", onPressEnd);
-  }
+  // Touch (Handy): Die App verarbeitet Berührungen selbst. preventDefault beim Aufsetzen
+  // verhindert, dass Chrome die Geste als Scrollen/Langdrücken übernimmt und abbricht -
+  // sonst würde das Halten fälschlich als Loslassen gewertet.
+  // Maus (Laptop): nur, wenn nicht gerade eine Berührung war (Browser erzeugt sonst doppelte Ereignisse).
+  var lastTouchAt = 0;
+  document.addEventListener("touchstart", function (e) {
+    lastTouchAt = Date.now();
+    if (e.touches && e.touches.length > 1) return; // zweiter Finger: ignorieren
+    onPressStart(e);
+  }, { passive: false });
+  document.addEventListener("touchend", function (e) {
+    lastTouchAt = Date.now();
+    if (e.touches && e.touches.length > 0) return; // noch ein Finger drauf
+    onPressEnd(e);
+  });
+  document.addEventListener("touchcancel", function (e) { lastTouchAt = Date.now(); onPressEnd(e); });
+  document.addEventListener("mousedown", function (e) {
+    if (Date.now() - lastTouchAt < 1000 || e.button !== 0) return;
+    onPressStart(e);
+  });
+  document.addEventListener("mouseup", function (e) {
+    if (Date.now() - lastTouchAt < 1000) return;
+    onPressEnd(e);
+  });
 
   document.addEventListener("contextmenu", function (e) {
     if (isFormField(e.target)) return; // Rechtsklick/"Einfügen"-Menü im Eingabefeld erlauben

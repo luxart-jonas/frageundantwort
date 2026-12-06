@@ -6,13 +6,10 @@ Live: https://luxart-jonas.github.io/frageundantwort/
 
 ## So geht's (für Angehörige)
 
-Eine Frage stellen, drei Wege:
+1. **Lang drücken** – Frage sprechen – **loslassen**. Dann kommt die Antwort.
+2. **Einmal tippen** – Frage sprechen. Nach einer Pause zählt es 3 – 2 – 1, dann kommt die Antwort. Oder nochmal tippen, dann geht es sofort.
 
-1. **Tippen** – Frage sprechen – **nochmal tippen**.
-2. **Tippen** – Frage sprechen – **warten**. Nach 5 Sekunden Stille geht es von allein weiter.
-3. **Finger drauflassen** – Frage sprechen – **loslassen**.
-
-**Antwort stoppen:** einmal tippen.
+**Während der Antwort tippen** = Stopp.
 **Kürzer?** Danach einfach fragen: „Sag das kürzer."
 
 Weiß = Frage. Orange = Antwort.
