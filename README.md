@@ -16,7 +16,8 @@ Weiß = Frage. Orange = Antwort.
 
 ## Technik
 
-- Spracherkennung und Vorlesen: Chrome auf Android (Stimme aus den Android-Einstellungen „Text-in-Sprache").
+- Aufnahme: eigene Mikrofon-Aufnahme im Browser (kein Android-Piepton), Stille-Erkennung am Pegel; Spracherkennung über DeepSeek (`/v1/tools/asr`).
+- Vorlesen: Chrome auf Android (Stimme aus den Android-Einstellungen „Text-in-Sprache").
 - Antworten: DeepSeek (`deepseek-flash`) mit eingebauter Internetsuche; dazu Wetter von Open-Meteo und Meldungen der Tagesschau.
 - Der DeepSeek-Schlüssel steht nicht im Code. Er wird beim ersten Start einmal pro Gerät eingegeben und nur im Browser gespeichert.
 - Verstecktes Menü (Schlüssel, Stimme): 5x schnell unten links in die Ecke tippen.
