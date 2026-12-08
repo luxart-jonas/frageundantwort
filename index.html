@@ -175,7 +175,7 @@
   <div id="small"></div>
   <div id="help">
     <div><b>Gedrückt halten</b> – Frage sprechen – <b>loslassen</b>.<br>Dann kommt die Antwort.</div>
-    <div id="helpTap" hidden><b>Oder: einmal tippen</b> – Frage sprechen – <b>nochmal tippen</b>.</div>
+    <div><b>Oder: einmal tippen</b> – Frage sprechen – <b>nochmal tippen</b>.</div>
   </div>
   <div id="progress" class="indeterminate">
     <div id="progressLabel">Antwort kommt …</div>
@@ -192,7 +192,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "3.4.0";
+  var APP_VERSION = "3.5.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -308,14 +308,6 @@
     idleTimer = setTimeout(function () { setState(STATE_STANDBY); }, IDLE_STANDBY_MS);
   }
 
-  // ===================== Tipp-Modus (pro Gerät, im versteckten Menü) =====================
-  // An: Kurz tippen startet die Aufnahme, nochmal tippen schickt ab (z.B. beim Autofahren).
-  // Aus (Standard): Kurze Berührungen gelten als versehentlich und werden verworfen.
-  var TAP_MODE_STORAGE = "frage_tap_mode";
-  function tapModeEnabled() {
-    try { return localStorage.getItem(TAP_MODE_STORAGE) === "1"; } catch (e) { return false; }
-  }
-
   // ===================== Zustandswechsel =====================
   function showListeningUI() {
     bigEl.textContent = "Frage";
@@ -330,7 +322,6 @@
     if (next === STATE_IDLE) {
       bigEl.textContent = "Frage";
       smallEl.textContent = "";
-      document.getElementById("helpTap").hidden = !tapModeEnabled();
       armIdleTimer();
     } else if (next === STATE_LISTENING) {
       showListeningUI();
@@ -805,12 +796,12 @@
     if (currentAbortController) { currentAbortController.abort(); currentAbortController = null; }
   }
 
-  // ===================== Eingabe: Drücken und Halten =====================
+  // ===================== Eingabe: Drücken und Halten oder zweimal Tippen =====================
   // Gedrückt halten = Frage sprechen (grün). Loslassen = Antwort kommt (orange).
   // Während der Antwort einmal tippen = Stopp.
   // Die Aufnahme startet sofort beim Berühren, damit kein Wort verloren geht.
-  // War die Berührung nur kurz (versehentlich), wird sie verworfen.
-  var MIN_HOLD_MS = 500;      // kürzere Berührungen gelten als versehentlich
+  // Kurz getippt = weiter zuhören; nochmal tippen = abschicken.
+  var MIN_HOLD_MS = 500;      // kürzere Berührungen gelten als Tippen
   var RELEASE_TAIL_MS = 300;  // nach dem Loslassen noch kurz weiter aufnehmen (letzte Silbe)
   var pressStart = 0;
   var pressStartedListening = false;
@@ -858,13 +849,9 @@
     var session = listenSession;
     if (!session || state !== STATE_LISTENING) return;
     if (Date.now() - pressStart < MIN_HOLD_MS) {
-      if (tapModeEnabled()) {
-        // Tipp-Modus, erstes Tippen: weiter zuhören, bis nochmal getippt wird
-        session.tapMode = true;
-        smallEl.textContent = "ich höre zu – tippe nochmal, wenn du fertig bist";
-        return;
-      }
-      session.cancel();
+      // Kurz getippt: weiter zuhören, bis nochmal getippt wird
+      session.tapMode = true;
+      smallEl.textContent = "ich höre zu – tippe nochmal, wenn du fertig bist";
       return;
     }
     // Losgelassen: abschicken
@@ -1011,34 +998,12 @@
       });
     });
 
-    var tapLabel = document.createElement("div");
-    tapLabel.className = "st-label";
-    tapLabel.textContent = "Tipp-Modus";
-    overlay.appendChild(tapLabel);
-
-    var tapRow = document.createElement("label");
-    tapRow.className = "st-voice-row";
-    tapRow.style.width = "100%";
-    tapRow.style.maxWidth = "440px";
-    var tapBox = document.createElement("input");
-    tapBox.type = "checkbox";
-    tapBox.checked = tapModeEnabled();
-    tapBox.style.cssText = "width:20px;height:20px;";
-    var tapText = document.createElement("div");
-    tapText.className = "st-voice-name";
-    tapText.textContent = "Einmal tippen = Frage sprechen, nochmal tippen = abschicken (z. B. beim Autofahren). Gedrückt halten geht weiterhin. Aus: kurze Berührungen werden als Versehen ignoriert.";
-    tapRow.appendChild(tapBox);
-    tapRow.appendChild(tapText);
-    tapRow.addEventListener("click", function (e) { e.stopPropagation(); });
-    overlay.appendChild(tapRow);
-
     var saveBtn = document.createElement("button");
     saveBtn.className = "st-save-btn";
     saveBtn.type = "button";
     saveBtn.textContent = "Speichern";
     saveBtn.addEventListener("click", function (e) {
       e.stopPropagation();
-      try { localStorage.setItem(TAP_MODE_STORAGE, tapBox.checked ? "1" : "0"); } catch (err) {}
       var checkedRow = overlay.querySelector(".st-voice-row input[type=radio]:checked");
       if (checkedRow) {
         var parentRow = checkedRow.closest(".st-voice-row");
