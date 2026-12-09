@@ -192,7 +192,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "3.6.1";
+  var APP_VERSION = "3.6.2";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -428,7 +428,10 @@
     var MIN_SENTENCE = 25; // sehr kurze Stücke (z.B. "Heute ist der 5.") nicht einzeln vorlesen
 
     function cleanForSpeech(t) {
-      return t.replace(/\*\*|__|#+\s/g, "").replace(/\[\d+\]/g, "").replace(/\s+([.,!?;:])/g, "$1").replace(/\s{2,}/g, " ").trim();
+      // 【2†L6-L8】 sind Quellenverweise von Groqs Websuche-Tool, [1] von DeepSeek - beide raus,
+      // sollen nicht vorgelesen werden.
+      return t.replace(/\*\*|__|#+\s/g, "").replace(/\[\d+\]/g, "").replace(/【[^】]*】/g, "")
+        .replace(/\s+([.,!?;:])/g, "$1").replace(/\s{2,}/g, " ").trim();
     }
 
     function handleLine(line) {
