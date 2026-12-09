@@ -192,7 +192,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "3.5.0";
+  var APP_VERSION = "3.6.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -205,6 +205,7 @@
   var SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9ybXBzemt0d3dpYWhqb291a2prIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODA4NzM5NTAsImV4cCI6MjA5NjQ0OTk1MH0.Jz4rKTlrvRbfdxS1e8fRkwXeD3CJsITeC6Q4lDBjfCc";
   var PROXY_HEADERS = { "Authorization": "Bearer " + SUPABASE_ANON_KEY, "apikey": SUPABASE_ANON_KEY };
   var VOICE_STORAGE = "deepseek_voice_uri";
+  var PROVIDER_STORAGE = "ki_provider"; // "deepseek" (Standard) oder "groq" - umschaltbar im Einstellungsmenü
   var IDLE_STANDBY_MS = 20000; // 20 Sekunden bis Standby
 
   // Rösrath, Am Hammer 11 (ungefähre Koordinaten) - für echte Wetterdaten
@@ -265,6 +266,16 @@
       if (sel) localStorage.setItem(VOICE_STORAGE, JSON.stringify(sel));
       else localStorage.removeItem(VOICE_STORAGE);
     } catch (e) {}
+  }
+
+  function getStoredProvider() {
+    try {
+      var p = localStorage.getItem(PROVIDER_STORAGE);
+      return p === "groq" ? "groq" : "deepseek";
+    } catch (e) { return "deepseek"; }
+  }
+  function setStoredProvider(p) {
+    try { localStorage.setItem(PROVIDER_STORAGE, p === "groq" ? "groq" : "deepseek"); } catch (e) {}
   }
 
   function speak(text, onDone, onStart) {
@@ -458,8 +469,9 @@
       emitSentences(false);
     }
 
-    // Modell (deepseek-flash), Internetsuche und Streaming stellt frage-proxy fest ein.
-    return fetch(PROXY_URL + "?action=chat", {
+    // Modell, Internetsuche und Streaming stellt frage-proxy fest ein; Anbieter (DeepSeek/Groq)
+    // kommt aus dem versteckten Einstellungsmenü.
+    return fetch(PROXY_URL + "?action=chat&provider=" + encodeURIComponent(getStoredProvider()), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -716,7 +728,7 @@
   function transcribe(wav, signal) {
     var fd = new FormData();
     fd.append("file", wav, "frage.wav");
-    return fetch(PROXY_URL + "?action=asr", {
+    return fetch(PROXY_URL + "?action=asr&provider=" + encodeURIComponent(getStoredProvider()), {
       method: "POST",
       headers: PROXY_HEADERS,
       body: fd,
@@ -998,16 +1010,63 @@
       });
     });
 
+    var providerLabel = document.createElement("div");
+    providerLabel.className = "st-label";
+    providerLabel.textContent = "KI-Anbieter (Antworten & Spracherkennung)";
+    overlay.appendChild(providerLabel);
+
+    var providerList = document.createElement("div");
+    providerList.className = "st-voices";
+    overlay.appendChild(providerList);
+
+    var storedProvider = getStoredProvider();
+    var providerRows = [];
+
+    function addProviderRow(value, label) {
+      var row = document.createElement("div");
+      row.className = "st-voice-row";
+      row.dataset.provider = value;
+      if (storedProvider === value) row.style.borderColor = "#000";
+
+      var radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "provider";
+      radio.checked = storedProvider === value;
+
+      var name = document.createElement("div");
+      name.className = "st-voice-name";
+      name.textContent = label;
+
+      row.addEventListener("click", function (e) {
+        e.stopPropagation();
+        radio.checked = true;
+        providerRows.forEach(function (r) { r.style.borderColor = "#ccc"; });
+        row.style.borderColor = "#000";
+      });
+
+      row.appendChild(radio);
+      row.appendChild(name);
+      providerList.appendChild(row);
+      providerRows.push(row);
+    }
+
+    addProviderRow("deepseek", "DeepSeek (Standard, mit Internetsuche)");
+    addProviderRow("groq", "Groq (schneller, ohne Internetsuche)");
+
     var saveBtn = document.createElement("button");
     saveBtn.className = "st-save-btn";
     saveBtn.type = "button";
     saveBtn.textContent = "Speichern";
     saveBtn.addEventListener("click", function (e) {
       e.stopPropagation();
-      var checkedRow = overlay.querySelector(".st-voice-row input[type=radio]:checked");
+      var checkedRow = overlay.querySelector(".st-voice-row input[type=radio][name=voice]:checked");
       if (checkedRow) {
         var parentRow = checkedRow.closest(".st-voice-row");
         setStoredVoiceSelection(parentRow.dataset.vid ? { engine: "webspeech", id: parentRow.dataset.vid } : null);
+      }
+      var checkedProvider = overlay.querySelector(".st-voice-row input[type=radio][name=provider]:checked");
+      if (checkedProvider) {
+        setStoredProvider(checkedProvider.closest(".st-voice-row").dataset.provider);
       }
       if (window.speechSynthesis) window.speechSynthesis.cancel();
       overlay.remove();
