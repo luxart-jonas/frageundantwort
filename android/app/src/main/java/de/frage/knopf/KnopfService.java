@@ -8,6 +8,7 @@ import android.util.DisplayMetrics;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
 
 /**
  * Macht aus "Lauter" vom Bluetooth-Knopf ein Tippen auf die Bildschirmmitte –
@@ -53,8 +54,18 @@ public class KnopfService extends AccessibilityService {
     }
 
     private boolean frageAppVorne() {
+        // Bei jedem Druck direkt nachsehen, welche App vorne ist. So klappt es auch
+        // sofort, nachdem Android/Xiaomi den Dienst neu gestartet hat.
+        String p = vorneApp;
+        try {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null && root.getPackageName() != null) {
+                String r = root.getPackageName().toString();
+                if (!r.equals("com.android.systemui")) p = r;
+            }
+        } catch (RuntimeException ignored) { }
         // Chrome, oder die als App installierte Seite (läuft als org.chromium.webapk.…)
-        return vorneApp.contains("chrome") || vorneApp.contains("webapk");
+        return p.contains("chrome") || p.contains("webapk");
     }
 
     private long letzterTipp = 0;
