@@ -141,6 +141,23 @@
     z-index: 9999;
   }
 
+  /* "Text anzeigen": letzte Antwort groß zum Lesen */
+  #textView {
+    display: none; position: fixed; inset: 0; z-index: 9000;
+    background: #ffffff; color: #000000; overflow-y: auto;
+    -webkit-overflow-scrolling: touch; touch-action: pan-y;
+    padding: 5vh 6vw 14vh; box-sizing: border-box;
+  }
+  body.text-open #textView { display: block; }
+  #textView .tv-q { font-size: clamp(20px, 5vw, 34px); color: #444; margin-bottom: 2.5vh; }
+  #textView .tv-a {
+    font-size: clamp(28px, 7.5vw, 60px); font-weight: 600; line-height: 1.35;
+    white-space: pre-wrap; overflow-wrap: break-word;
+  }
+  #textView .tv-hint {
+    margin-top: 5vh; font-size: clamp(20px, 5vw, 34px); color: #444; text-align: center;
+  }
+
   #settingsOverlay {
     touch-action: pan-y;
     position: fixed; inset: 0; background: #ffffff; z-index: 10000;
@@ -184,6 +201,7 @@
   <div id="diag"></div>
   <div id="version"></div>
   <div id="hiddenSettings" aria-hidden="true"></div>
+  <div id="textView"><div class="tv-q"></div><div class="tv-a"></div><div class="tv-hint">Tippen = schließen</div></div>
 
 <script>
 (function () {
@@ -192,7 +210,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "3.7.0";
+  var APP_VERSION = "3.8.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -529,11 +547,49 @@
     return msgs;
   }
 
+  // Die letzte Antwort bleibt auch nach 10 Minuten und nach Neustart der App
+  // abrufbar - für "Text anzeigen".
+  var LAST_ANSWER_STORAGE = "frage_letzte_antwort";
   function rememberExchange(q, a) {
     if (!q || !a) return;
+    try { localStorage.setItem(LAST_ANSWER_STORAGE, JSON.stringify({ q: q, a: a })); } catch (e) {}
     history.push({ q: q, a: a });
     if (history.length > HISTORY_MAX_EXCHANGES) history.shift();
     lastExchangeAt = Date.now();
+  }
+
+  // ===================== "Text anzeigen" =====================
+  // Sagt man z.B. "Bitte Text anzeigen" oder "Zeig mir den Text", wird die letzte
+  // Antwort groß auf dem Bildschirm gezeigt (zum Selbstlesen). Kurz tippen oder den
+  // Bluetooth-Knopf drücken schließt sie wieder. Mit dem Finger kann man scrollen.
+  var SHOW_TEXT_RE = /(text|antwort|geschrieben)/i;
+  var SHOW_VERB_RE = /(zeig|anzeig|lesen|sehen)/i;
+  var NOT_SHOW_RE = /(vorles|vorlies)/i; // "Lies den Text nochmal vor" = vorlesen, nicht anzeigen
+  function isShowTextCommand(q) {
+    return q.length <= 60 && SHOW_TEXT_RE.test(q) && SHOW_VERB_RE.test(q) && !NOT_SHOW_RE.test(q);
+  }
+  var textViewEl = null;
+  function textViewOpen() { return document.body.classList.contains("text-open"); }
+  function showTextView() {
+    var last = null;
+    try { last = JSON.parse(localStorage.getItem(LAST_ANSWER_STORAGE) || "null"); } catch (e) {}
+    if (!last || !last.a) {
+      setState(STATE_ANSWERING);
+      speak("Ich habe noch keine Antwort, die ich anzeigen kann.", function () { setState(STATE_IDLE); });
+      return;
+    }
+    textViewEl = textViewEl || document.getElementById("textView");
+    textViewEl.querySelector(".tv-q").textContent = "Frage: " + last.q;
+    textViewEl.querySelector(".tv-a").textContent = last.a;
+    setState(STATE_IDLE);
+    clearIdleTimer(); // nicht in den schwarzen Standby, solange gelesen wird
+    document.body.classList.add("text-open");
+    textViewEl.scrollTop = 0;
+    speak("Hier ist der Text.");
+  }
+  function closeTextView() {
+    document.body.classList.remove("text-open");
+    setState(STATE_IDLE);
   }
 
   // ===================== Frage -> Antwort Ablauf =====================
@@ -671,6 +727,12 @@
       showTiming();
       if (!question) {
         endWith("Entschuldigung, ich habe die Frage nicht verstanden. Bitte noch einmal.");
+        return;
+      }
+      if (isShowTextCommand(question)) {
+        answerGen++; // keine Anfrage an DeepSeek, Fortschrittsanzeige beenden
+        pendingRemember = null;
+        showTextView();
         return;
       }
       return fetchContext(question).then(function (weatherContext) {
@@ -829,8 +891,15 @@
     return isFormField(el) || (el && el.closest && el.closest("#hiddenSettings, #settingsOverlay"));
   }
 
+  // Ist der Text offen: Wischen scrollt, kurzes Tippen (oder Bluetooth-Knopf) schließt.
+  var textTouch = null;
   function onPressStart(e) {
     if (isOutsideApp(e.target)) return;
+    if (textViewOpen()) {
+      var t = e.touches && e.touches[0];
+      textTouch = { y: t ? t.clientY : e.clientY, at: Date.now() };
+      return; // kein preventDefault: Scrollen erlaubt
+    }
     if (e.cancelable) e.preventDefault();
     requestWakeLock();
     if (window.speechSynthesis && window.speechSynthesis.paused) window.speechSynthesis.resume();
@@ -859,6 +928,15 @@
   }
 
   function onPressEnd(e) {
+    if (textViewOpen() && textTouch) {
+      var t = e.changedTouches && e.changedTouches[0];
+      var y = t ? t.clientY : e.clientY;
+      var moved = Math.abs((y || 0) - textTouch.y);
+      var tap = moved < 15 && Date.now() - textTouch.at < 600;
+      textTouch = null;
+      if (tap && e.type !== "touchcancel") closeTextView();
+      return;
+    }
     if (!pressStartedListening) return;
     pressStartedListening = false;
     var session = listenSession;
@@ -916,7 +994,9 @@
     lastKeyAt = now;
     requestWakeLock();
 
-    if (state === STATE_ANSWERING) {
+    if (textViewOpen()) {
+      closeTextView();
+    } else if (state === STATE_ANSWERING) {
       interruptAnswer();
       setState(STATE_IDLE);
     } else if (state === STATE_IDLE || state === STATE_STANDBY) {

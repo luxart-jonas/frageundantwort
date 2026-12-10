@@ -11,6 +11,7 @@ Live: https://luxart-jonas.github.io/frageundantwort/
 **Während der Antwort tippen** = Stopp.
 **Bluetooth-Knopf:** 1x drücken – Frage sprechen – nochmal drücken. Während der Antwort drücken = Stopp.
 (Die App zeigt unten klein an, welche Taste der Knopf sendet.)
+**Zum Lesen:** „Bitte Text anzeigen“ oder „Zeig mir den Text“ sagen – die letzte Antwort erscheint groß auf dem Bildschirm. Wischen = scrollen, tippen = schließen.
 **Kürzer?** Danach einfach fragen: „Sag das kürzer."
 
 Weiß = bereit. Grün = hört zu. Orange = Antwort.
