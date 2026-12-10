@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="service_beschreibung">Wenn die Frage-App offen ist, wird ein Druck auf den Bluetooth-Knopf zu einem Tippen auf die Bildschirmmitte. Sonst passiert nichts.</string>
+</resources>
