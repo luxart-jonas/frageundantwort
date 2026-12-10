@@ -9,6 +9,8 @@ Live: https://luxart-jonas.github.io/frageundantwort/
 **Gedrückt halten** – Frage sprechen – **loslassen**. Dann kommt die Antwort.
 **Oder:** einmal tippen – Frage sprechen – nochmal tippen.
 **Während der Antwort tippen** = Stopp.
+**Bluetooth-Knopf:** 1x drücken – Frage sprechen – nochmal drücken. Während der Antwort drücken = Stopp.
+(Die App zeigt unten klein an, welche Taste der Knopf sendet.)
 **Kürzer?** Danach einfach fragen: „Sag das kürzer."
 
 Weiß = bereit. Grün = hört zu. Orange = Antwort.

@@ -192,7 +192,7 @@
   // ===================== Version =====================
   // Bei jeder Änderung hochzählen - sichtbar unten rechts, damit man sieht,
   // ob der Browser wirklich die neueste Version geladen hat.
-  var APP_VERSION = "3.6.2";
+  var APP_VERSION = "3.7.0";
   document.getElementById("version").textContent = "v" + APP_VERSION;
 
   // ===================== Konfiguration =====================
@@ -897,6 +897,39 @@
     if (Date.now() - lastTouchAt < 1000) return;
     onPressEnd(e);
   });
+
+  // ===================== Bluetooth-Taste (Fernauslöser) =====================
+  // Ein Bluetooth-Fernauslöser meldet sich beim Handy als kleine Tastatur und sendet
+  // je nach Modell "Lauter" (AudioVolumeUp), "Enter" oder eine Medientaste.
+  // Jede dieser Tasten wirkt wie Tippen auf den Bildschirm:
+  // 1x drücken = Frage sprechen, nochmal drücken = abschicken, während der Antwort = Stopp.
+  // Jede ankommende Taste wird unten klein angezeigt (zum Testen, welche Taste das Gerät sendet).
+  var lastKeyAt = 0;
+  function onRemoteKey(e) {
+    diag("Taste: " + (e.key || "?") + " / " + (e.code || "?") + " / " + (e.keyCode || "?"));
+    if (isOutsideApp(e.target) || document.getElementById("settingsOverlay")) return;
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.preventDefault) e.preventDefault(); // z.B. Lautstärke nicht verändern, falls möglich
+    if (e.repeat) return;
+    var now = Date.now();
+    if (now - lastKeyAt < 400) return; // manche Auslöser senden zwei Tasten auf einmal (Enter + Lauter)
+    lastKeyAt = now;
+    requestWakeLock();
+
+    if (state === STATE_ANSWERING) {
+      interruptAnswer();
+      setState(STATE_IDLE);
+    } else if (state === STATE_IDLE || state === STATE_STANDBY) {
+      startListening();
+      if (listenSession && state === STATE_LISTENING) {
+        listenSession.tapMode = true;
+        smallEl.textContent = "ich höre zu – drück nochmal, wenn du fertig bist";
+      }
+    } else if (state === STATE_LISTENING && listenSession) {
+      sendAfterTail(listenSession);
+    }
+  }
+  document.addEventListener("keydown", onRemoteKey);
 
   document.addEventListener("contextmenu", function (e) {
     if (isFormField(e.target)) return; // Rechtsklick/"Einfügen"-Menü im Eingabefeld erlauben
